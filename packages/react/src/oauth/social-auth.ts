@@ -6,7 +6,12 @@
  * Sends only the OAuth client id (`oauth_client_id`) — never a tenant identifier. The initiate
  * endpoint accepts `oauth_client_id` on its own and resolves the tenant from it, the same way it
  * already resolves a tenant from `tenant_id`/`tenant_slug` when those are supplied instead.
+ *
+ * Throws `InvalidRedirectUriError` when `redirectUri` does not have a shape an OAuth client can
+ * register.
  */
+
+import { assertRedirectUriShape } from '@rakomi/sdk-core';
 
 export function buildSocialAuthorizeUrl(options: {
   baseUrl: string;
@@ -21,6 +26,7 @@ export function buildSocialAuthorizeUrl(options: {
   if (!/^[a-z0-9_-]+$/.test(provider)) {
     return '';
   }
+  assertRedirectUriShape(redirectUri);
 
   const url = new URL(`${baseUrl}/oauth/${provider}/authorize`);
   url.searchParams.set('redirect_uri', redirectUri);

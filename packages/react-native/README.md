@@ -56,7 +56,7 @@ export default function App() {
       publishableKey={process.env.EXPO_PUBLIC_RAKOMI_KEY!}
       issuer={process.env.EXPO_PUBLIC_RAKOMI_ISSUER!} // the issuer of your environment, e.g. https://api.rakomi.com/t/tn_…
       baseUrl="https://api.rakomi.com"
-      redirectUri="myapp://callback"
+      redirectUri="com.example.myapp:/oauth/callback"
     >
       <SignedIn><UserButton /></SignedIn>
       <SignedOut><SignIn /></SignedOut>
@@ -144,7 +144,7 @@ const passkeys = createNativePasskeyAdapter({ module: NativeModules.MyPasskeyMod
   publishableKey={process.env.EXPO_PUBLIC_RAKOMI_KEY!}
   issuer={process.env.EXPO_PUBLIC_RAKOMI_ISSUER!} // the issuer of your environment, e.g. https://api.rakomi.com/t/tn_…
   baseUrl="https://api.rakomi.com"
-  redirectUri="myapp://callback"
+  redirectUri="com.example.myapp:/oauth/callback"
   nativeAdapter={{ ...createDefaultExpoAdapter(), passkeys }}
 >
   {/* … */}
@@ -369,7 +369,7 @@ See [`SECURITY.md`](./SECURITY.md) and [`COMPLIANCE.md`](./COMPLIANCE.md) for OW
 
 - ❌ Don't store refresh tokens in `AsyncStorage` — it's not encrypted at rest.
 - ❌ Don't ship without `expo prebuild` only if you're using bare-RN with custom native modules. Default Expo-managed flows do **not** require `expo prebuild`.
-- ❌ Don't use generic redirect schemes (`rakomi://`) in production — register reverse-DNS (`com.example.myapp:/oauth/callback`) to defeat custom-scheme hijacking.
+- ❌ Don't use generic redirect schemes (`myapp://`) — register a reverse-DNS one (`com.example.myapp:/oauth/callback`) to defeat custom-scheme hijacking. Sign-in refuses a `redirectUri` the server would not register (`INVALID_CONFIG`) before it opens the browser.
 
 ## Threat model — what the SDK does NOT defend against
 

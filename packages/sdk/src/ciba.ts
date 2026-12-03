@@ -11,6 +11,7 @@
  * RakomiClient config. Browser/edge runtimes that cannot keep a secret MUST
  * use the device-grant flow instead.
  */
+import { clientBasicAuthorization } from './internal/client-basic-auth.js';
 import { extractRequestId } from './internal/request-id.js';
 import { CIBA_GRANT_TYPE } from './internal/shared-constants.js';
 import type { SdkError, VerifyResult } from './types.js';
@@ -95,13 +96,6 @@ interface CibaContext {
   clientSecret: string;
 }
 
-function basicAuth(clientId: string, secret: string): string {
-  const formEncode = (v: string) => encodeURIComponent(v).replace(/%20/g, '+');
-  const raw = `${formEncode(clientId)}:${formEncode(secret)}`;
-  if (typeof Buffer !== 'undefined') return `Basic ${Buffer.from(raw).toString('base64')}`;
-  return `Basic ${btoa(raw)}`;
-}
-
 function makeError(code: string, description: string, requestId?: string): SdkError {
   return {
     code: `ciba/${code}`,
@@ -150,7 +144,7 @@ export async function initiateCiba(
       redirect: 'error',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
-        Authorization: basicAuth(ctx.clientId, ctx.clientSecret),
+        Authorization: clientBasicAuthorization(ctx.clientId, ctx.clientSecret),
       },
       body: params.toString(),
     });
@@ -221,7 +215,7 @@ export async function pollCiba(
       redirect: 'error',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
-        Authorization: basicAuth(ctx.clientId, ctx.clientSecret),
+        Authorization: clientBasicAuthorization(ctx.clientId, ctx.clientSecret),
       },
       body: params.toString(),
     });

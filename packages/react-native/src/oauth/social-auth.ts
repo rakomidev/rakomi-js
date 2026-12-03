@@ -16,6 +16,7 @@ import {
   generatePkce,
   issueState,
   parseOAuthCallbackError,
+  redirectUriShapeError,
 } from '@rakomi/sdk-core';
 
 import type { DpopSession } from '../internal/dpop-session.js';
@@ -59,6 +60,14 @@ const PKCE_STORAGE_KEY = 'rakomi.oauth.pkce.in-flight';
  */
 export async function startSocialSignIn(input: StartSocialSignInInput): Promise<SocialSignInOutcome> {
   const { adapter, http } = input;
+
+  const redirectUriError = redirectUriShapeError(input.redirectUri);
+  if (redirectUriError !== undefined) {
+    return {
+      ok: false,
+      error: { code: 'INVALID_CONFIG', message: `redirectUri "${input.redirectUri}" cannot be registered on an OAuth client: ${redirectUriError}` },
+    };
+  }
 
   const pkce = await generatePkce(adapter.crypto);
 
@@ -218,7 +227,7 @@ function parseCallback(callbackUrl: string, expectedRedirectUri: string):
 }
 
 function matchSchemeAndHost(url: string): { scheme: string; host: string } | null {
-  const m = url.match(/^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)/i);
+  const m = url.match(/^([a-z][a-z0-9+.-]*):(?:\/\/([^/?#]*))?/i);
   if (!m) return null;
-  return { scheme: m[1]!.toLowerCase(), host: m[2]!.toLowerCase() };
+  return { scheme: m[1]!.toLowerCase(), host: (m[2] ?? '').toLowerCase() };
 }
