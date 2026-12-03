@@ -165,7 +165,7 @@ export {
   UntrustedDiscoveryIssuerError,
 } from './oauth/discovery.js';
 export { networkError, parseOAuthCallbackError, parseTokenEndpointError, refreshOutcomeUnknownError, unreadableRefreshResponseError } from './oauth/errors.js';
-export { discoveryOriginFor, resolveExpectedIssuer } from './oauth/issuer.js';
+export { discoveryOriginFor } from './oauth/issuer.js';
 export type { IssuerJwksUriResolver, IssuerJwksUriResolverOptions } from './oauth/issuer-jwks.js';
 export {
   createIssuerJwksUriResolver,

@@ -20,6 +20,7 @@ import {
   CONFIG_INVALID_BASE_URL,
   CONFIG_INVALID_URL,
   CONFIG_MISSING_API_KEY,
+  CONFIG_MISSING_ISSUER,
   CONFIG_MISSING_WEBHOOK_SECRET,
   OAUTH_MISSING_CLIENT_ID,
   RakomiError,
@@ -61,7 +62,7 @@ import type {
   WebhookEvent,
   WebhookVerifyData,
 } from './types.js';
-import { deriveDefaultIssuer, verifyToken } from './verify-token.js';
+import { verifyToken } from './verify-token.js';
 import { verifyWebhook as verifyWebhookImpl } from './verify-webhook.js';
 
 const DEFAULT_BASE_URL = 'https://api.rakomi.com';
@@ -86,7 +87,7 @@ export class RakomiClient {
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly jwksUrl?: string;
-  private readonly issuer: string;
+  private readonly issuer: string | undefined;
   private readonly clockTolerance: number;
   private readonly environment?: SdkEnvironment;
   private readonly webhookSecret?: string;
@@ -161,8 +162,6 @@ export class RakomiClient {
         throw new RakomiError(CONFIG_INVALID_URL('issuer'));
       }
       this.issuer = config.issuer;
-    } else {
-      this.issuer = deriveDefaultIssuer(this.baseUrl);
     }
 
     this.clockTolerance = clampTolerance(config.clockTolerance, DEFAULT_CLOCK_TOLERANCE, MAX_CLOCK_TOLERANCE);
@@ -193,6 +192,9 @@ export class RakomiClient {
   /**
    * Verify a Rakomi access token offline (JWKS-cached signature and claim checks).
    *
+   * Needs `issuer` in the client config: without it the result is `config/missing_issuer`, and no
+   * token is accepted. There is no default issuer.
+   *
    * A DPoP-bound token (`cnf.jkt`, RFC 9449) is rejected with `token/invalid_dpop_proof`
    * unless `options.dpop` supplies the request's `DPoP` header value, method and absolute URL
    * and that proof verifies for this token and this key. The SDK keeps no replay state: pass
@@ -203,6 +205,10 @@ export class RakomiClient {
     token: string,
     options?: VerifyTokenOptions,
   ): Promise<VerifyResult<T>> {
+    if (this.issuer === undefined) {
+      return { ok: false, error: CONFIG_MISSING_ISSUER() };
+    }
+
     if (!this.jwksCache) {
       this.jwksCache = this.jwksUrl !== undefined
         ? JwksCache.fromJwksUrl(this.jwksUrl)
@@ -210,7 +216,7 @@ export class RakomiClient {
     }
 
     const sdkEnv = this.apiKey.startsWith('akm_test_') || this.apiKey.startsWith('akp_test_') ? 'test' : 'live';
-    return verifyToken<T>(token, this.jwksCache, this.clockTolerance, sdkEnv, this.baseUrl, options?.dpop, this.issuer);
+    return verifyToken<T>(token, this.jwksCache, this.clockTolerance, this.issuer, sdkEnv, options?.dpop);
   }
 
   async verifyWebhook<T = WebhookEvent>(
