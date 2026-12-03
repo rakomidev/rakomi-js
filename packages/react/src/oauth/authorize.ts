@@ -3,6 +3,8 @@
  * Pure function — no crypto, no fetch, no side effects.
  */
 
+import { assertRedirectUriShape } from '@rakomi/sdk-core';
+
 const DEFAULT_SCOPE = 'openid profile email';
 
 export interface AuthorizeUrlOptions {
@@ -28,8 +30,12 @@ export interface AuthorizeUrlOptions {
  * unchanged from previous versions. Callers driving a real top-level browser navigation (a "Sign
  * in" button) should resolve `authorizationEndpoint` via discovery first; see `RakomiProvider`'s
  * own `signIn()`, which does exactly that.
+ *
+ * Throws `InvalidRedirectUriError` when `redirectUri` does not have a shape an OAuth client can
+ * register (https; http only on a loopback host; no fragment, no wildcard).
  */
 export function buildAuthorizeUrl(options: AuthorizeUrlOptions): string {
+  assertRedirectUriShape(options.redirectUri);
   const baseUrl = options.baseUrl ?? 'https://api.rakomi.com';
   const scope = Array.isArray(options.scope)
     ? options.scope.join(' ')

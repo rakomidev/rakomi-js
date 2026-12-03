@@ -8,6 +8,8 @@
 
 import React, { useEffect, useId, useReducer, useRef } from 'react';
 
+import { InvalidRedirectUriError } from '@rakomi/sdk-core';
+
 import { resolveClassName, useGlobalAppearance } from '../../appearance.js';
 import { useAuth } from '../../hooks/use-auth.js';
 import { useAuthConfig } from '../../hooks/use-auth-config.js';
@@ -720,7 +722,8 @@ function SignInInner(props: SignInProps): React.ReactElement {
         dispatch({ type: 'SET_SOCIAL_REDIRECT', provider });
         window.location.href = url;
       }
-    } catch {
+    } catch (e) {
+      if (e instanceof InvalidRedirectUriError) console.error(`[Rakomi] ${e.message}`);
       dispatch({ type: 'SET_ERROR', error: t('error.unknownError') });
     }
   };

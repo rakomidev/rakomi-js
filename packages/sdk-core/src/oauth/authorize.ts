@@ -2,6 +2,8 @@
  * OAuth authorization-URL builder. Pure — no I/O, no platform deps.
  */
 
+import { assertRedirectUriShape } from './redirect-uri.js';
+
 export interface BuildAuthorizationUrlInput {
   authorizationEndpoint: string;
   clientId: string;
@@ -19,7 +21,12 @@ export interface BuildAuthorizationUrlInput {
   extra?: Record<string, string>;
 }
 
+/**
+ * Builds the authorization request URL. Throws `InvalidRedirectUriError` when `redirectUri` does not
+ * have a shape an OAuth client can register (see `assertRedirectUriShape`).
+ */
 export function buildAuthorizationUrl(input: BuildAuthorizationUrlInput): string {
+  assertRedirectUriShape(input.redirectUri);
   const params = new URLSearchParams({
     response_type: 'code',
     client_id: input.clientId,

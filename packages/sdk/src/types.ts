@@ -698,6 +698,8 @@ export interface MiddlewareDpopOptions {
  * `true` if this `jti` has NOT been seen before for this `jkt` (and record it until
  * `expiresAt`, unix seconds); return `false` to reject the request as a replay. A throw or a
  * rejected promise rejects the request (`replay_check_unavailable`).
+ * The `jti` is client-chosen text of 16 to 128 characters with no character-set rule (RFC 9449
+ * §4.2): treat it as an opaque key, or store a hash of it.
  */
 export type DpopJtiHook = (
   jti: string,

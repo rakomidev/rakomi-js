@@ -24,7 +24,7 @@ const PUBLIC_JWK_MEMBERS: Record<string, readonly string[]> = {
 export const DPOP_IAT_PAST_WINDOW_SECONDS = 60;
 export const DPOP_IAT_FUTURE_WINDOW_SECONDS = 5;
 
-const JTI_MIN_LENGTH = 22;
+const JTI_MIN_LENGTH = 16;
 const JTI_MAX_LENGTH = 128;
 
 /** Value for a `WWW-Authenticate` response header after a DPoP rejection (RFC 9449 §7.1). */
@@ -41,16 +41,7 @@ function reject(reason: DpopProofRejectionReason): never {
 }
 
 function isJtiShape(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length < JTI_MIN_LENGTH || value.length > JTI_MAX_LENGTH) {
-    return false;
-  }
-  for (let i = 0; i < value.length; i++) {
-    const c = value.charCodeAt(i);
-    const ok =
-      (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x2d || c === 0x5f;
-    if (!ok) return false;
-  }
-  return true;
+  return typeof value === 'string' && value.length >= JTI_MIN_LENGTH && value.length <= JTI_MAX_LENGTH;
 }
 
 async function sha256Base64url(value: string): Promise<string> {

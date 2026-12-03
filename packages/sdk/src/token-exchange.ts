@@ -14,6 +14,7 @@
  * or mobile client code. Agents run server-side; if you need a browser-side
  * agent flow, use CIBA.
  */
+import { clientBasicAuthorization } from './internal/client-basic-auth.js';
 import {
   TOKEN_EXCHANGE_ACCESS_TOKEN_TYPE,
   TOKEN_EXCHANGE_GRANT_TYPE,
@@ -86,13 +87,6 @@ function makeError(code: string, description: string): SdkError {
   };
 }
 
-function basicAuth(clientId: string, secret: string): string {
-  const formEncode = (v: string) => encodeURIComponent(v).replace(/%20/g, '+');
-  const raw = `${formEncode(clientId)}:${formEncode(secret)}`;
-  if (typeof Buffer !== 'undefined') return `Basic ${Buffer.from(raw).toString('base64')}`;
-  return `Basic ${btoa(raw)}`;
-}
-
 export async function exchangeTokenViaApi(
   ctx: ExchangeContext,
   options: TokenExchangeOptions,
@@ -116,7 +110,7 @@ export async function exchangeTokenViaApi(
       redirect: 'error',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
-        Authorization: basicAuth(ctx.clientId, ctx.clientSecret),
+        Authorization: clientBasicAuthorization(ctx.clientId, ctx.clientSecret),
       },
       body: params.toString(),
     });
