@@ -36,6 +36,9 @@ import { RakomiClient } from '@rakomi/node';
 
 const rakomi = new RakomiClient({
   apiKey: 'akm_live_xxx', // akm_test_* in development
+  // The issuer of the environment whose tokens you accept: the exact `iss` they carry,
+  // e.g. https://api.rakomi.com/t/tn_…
+  issuer: process.env.RAKOMI_ISSUER!,
 });
 
 const result = await rakomi.verifyToken(token);
@@ -47,6 +50,10 @@ if (result.ok) {
 ```
 
 API keys must start with `akm_live_` (production) or `akm_test_` (testing).
+
+`issuer` has no default. Without it, `verifyToken()` and `middleware()` return `config/missing_issuer` and
+accept no token. A client used only for the management API needs no `issuer`. `verifyRakomiToken()` and
+`verifyLogoutToken()` take `issuer` as a required option.
 
 An `akm_test_` key acts on the test environment's data only; a record of the live environment answers `404`. The
 account compliance endpoints (DPA, audit package, breach assessments, DPIAs and the like) need a live key; a test key

@@ -60,6 +60,14 @@ export interface RakomiProviderProps {
   publishableKey: string;
   /** API base URL. Required if `publishableKey` is dev/local. */
   baseUrl?: string;
+  /**
+   * The issuer of your environment: the exact `iss` its tokens carry (for example
+   * `https://api.rakomi.com/t/tn_…`, or your custom domain). Required, with no default: every
+   * environment is its own issuer with its own signing keys. Offline token verification reads the
+   * keys from this issuer's discovery document and rejects a token whose `iss` differs. Must be an
+   * absolute `https` URL (`http` only on localhost).
+   */
+  issuer: string;
   /** Custom URL scheme for OAuth callback (RFC 8252). Reverse-DNS recommended. */
   redirectUri: string;
   /** Override the default Expo adapter. Bare-RN consumers MUST supply this. */
@@ -112,7 +120,7 @@ interface RakomiContextValue {
   locale: Locale;
   translate: ReturnType<typeof createTranslator>;
   dispatch: (action: MachineAction) => void;
-  /** Sign-out helper — clears storage + dispatches. */
+  /** Sign-out: clears the device first, then revokes the refresh token and logs out (best effort). */
   signOut: () => Promise<void>;
   /** `useAuth().getToken` delegates here — reads in-memory access token, refreshes if stale. */
   getToken: () => Promise<TokenResult>;
@@ -144,7 +152,27 @@ const RakomiContext = createContext<RakomiContextValue | null>(null);
 
 const APP_STATE_DEBOUNCE_MS = 300;
 
+function assertIssuer(issuer: unknown): string {
+  let parsed: URL | null = null;
+  if (typeof issuer === 'string' && issuer.trim() !== '') {
+    try {
+      parsed = new URL(issuer.trim());
+    } catch {
+      parsed = null;
+    }
+  }
+  const loopback = parsed !== null && ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+  if (parsed === null || !(parsed.protocol === 'https:' || (parsed.protocol === 'http:' && loopback))) {
+    throw new Error(
+      '[Rakomi] issuer is required: pass the issuer of your environment (the exact `iss` of its tokens, ' +
+        'an absolute https URL such as https://api.rakomi.com/t/tn_…). There is no default issuer.',
+    );
+  }
+  return (issuer as string).trim();
+}
+
 export function RakomiProvider(props: RakomiProviderProps): ReactNode {
+  const issuer = assertIssuer(props.issuer);
   const adapter = useMemo<NativeAuthAdapter>(() => {
     const built = props.nativeAdapter ?? createDefaultExpoAdapter({ tokenCache: props.tokenCache });
     return Object.freeze(built);
@@ -199,6 +227,7 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
       tenantId: props.tenantId ?? props.publishableKey,
       tokenEndpoint,
       baseUrl: props.baseUrl,
+      expectedIssuer: issuer,
       storage: adapter.storage,
       http,
       crypto: adapter.crypto,
@@ -222,7 +251,7 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
         }
       },
     });
-  }, [adapter, http, props.publishableKey, props.tenantId, props.baseUrl, props.tokenEndpoint, props.biometric, props.biometricStrict, props.biometricPrompt, events, dpopSession]);
+  }, [adapter, http, props.publishableKey, props.tenantId, props.baseUrl, issuer, props.tokenEndpoint, props.biometric, props.biometricStrict, props.biometricPrompt, events, dpopSession]);
 
   const restoreStarted = useRef(false);
   useEffect(() => {
@@ -297,7 +326,7 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
   const signOut = useMemo(
     () => async () => {
       events.push({ type: 'signed_out', severity: 'info' });
-      await runtime.clear();
+      await runtime.signOut();
     },
     [events, runtime],
   );

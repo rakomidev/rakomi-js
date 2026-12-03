@@ -17,6 +17,12 @@
  * deployment issues. {@link resolveExpectedIssuer} is therefore two-tier: a platform-family host
  * resolves to the frozen constant; anything else (by construction, a genuinely bound custom
  * domain — never itself a rakomi.com subdomain) resolves to `baseUrl` itself.
+ *
+ * {@link resolveExpectedIssuer} is NOT the expected `iss` of an access or ID token and is not
+ * exported: it only checks the discovery document the authorization endpoint is read from (the
+ * server at `baseUrl` answering for itself). Every environment has its own issuer; a token is
+ * verified against the issuer the integrator configures, and there is no default. Deriving it
+ * from a platform `baseUrl` would name the issuer of the Rakomi platform tenant.
  */
 
 import { RAKOMI_PLATFORM_ISSUER } from '../_inlined-symbols.js';
@@ -45,16 +51,6 @@ function isPlatformHost(hostname: string): boolean {
 }
 
 /**
- * Resolve the expected `iss` — and, for discovery, the trust anchor a fetched document's own
- * `issuer` field must match — for `baseUrl`. Returns the frozen {@link RAKOMI_PLATFORM_ISSUER}
- * constant for a platform-family or local-dev host; otherwise returns `baseUrl` itself
- * (trailing-slash-stripped) — a genuinely bound custom domain, trusted as its own issuer identity.
- *
- * Never throws: a `baseUrl` that fails to parse as an absolute URL is returned back,
- * trailing-slash-stripped, unchanged — callers that want a DIFFERENT malformed-input fallback
- * (e.g. a hardcoded default) validate `baseUrl` themselves before calling this.
- */
-/**
  * Where to fetch `issuer`'s discovery document from. A platform-family issuer is served by whichever
  * deployment the client is configured for (`baseUrl`), because every platform deployment mints the
  * same platform-family issuer; any other issuer (a custom domain) is its own origin (`undefined`).
@@ -71,6 +67,17 @@ export function discoveryOriginFor(issuer: string, baseUrl: string | undefined):
   return isPlatformHost(issuerHost) ? baseUrl : undefined;
 }
 
+/**
+ * The issuer a discovery document fetched from `baseUrl` must name (RFC 8414 §3.3) — the trust
+ * anchor of the authorization-endpoint lookup only, never the expected `iss` of a token. Returns
+ * the frozen {@link RAKOMI_PLATFORM_ISSUER} constant for a platform-family or local-dev host;
+ * otherwise returns `baseUrl` itself
+ * (trailing-slash-stripped) — a genuinely bound custom domain, trusted as its own issuer identity.
+ *
+ * Never throws: a `baseUrl` that fails to parse as an absolute URL is returned back,
+ * trailing-slash-stripped, unchanged — callers that want a DIFFERENT malformed-input fallback
+ * (e.g. a hardcoded default) validate `baseUrl` themselves before calling this.
+ */
 export function resolveExpectedIssuer(baseUrl: string): string {
   let hostname: string;
   try {

@@ -12,9 +12,9 @@ export interface RakomiConfig {
   /**
    * The issuer your tokens are issued by — the exact `iss` value `verifyToken()` requires, shown
    * for each environment in the dashboard. Its signing keys are read from the `jwks_uri` in this
-   * issuer's discovery document, so a token signed by any other issuer's key is rejected. When
-   * omitted, the issuer is derived from `baseUrl`: a custom domain is its own issuer; the
-   * platform host resolves to the platform issuer.
+   * issuer's discovery document, so a token signed by any other issuer's key is rejected.
+   * Required by `verifyToken()` and `middleware()`: there is no default, and without it they answer
+   * `config/missing_issuer`. Clients used only for the management API can omit it.
    */
   issuer?: string;
   /**
@@ -25,7 +25,7 @@ export interface RakomiConfig {
   jwksUrl?: string;
   /** Clock tolerance in seconds for JWT expiry checks (default: 30, max: 120; a non-finite value uses the default) */
   clockTolerance?: number;
-  /** Override environment detection (default: auto-detect from request hostname) */
+  /** `'development'` makes the middleware return verbose errors; default `'production'`. Never inferred from the request `Host` header. */
   environment?: SdkEnvironment;
   /** Webhook signing secret from Rakomi dashboard (per-tenant) */
   webhookSecret?: string;
@@ -279,17 +279,17 @@ export type VerifyResult<T = TokenPayload> =
 /**
  * Options shared by both `verifyRakomiToken()` verification modes.
  *
- * `issuer` defaults to the Rakomi platform issuer; set it to the issuer of the
- * environment whose tokens you accept. `jwksUrl` defaults to the `jwks_uri` of
- * that issuer's discovery document. Both are validated fail-closed as https:
- * URLs before any network fetch.
+ * `issuer` is required: the issuer of the environment whose tokens you accept
+ * (there is no default). `jwksUrl` defaults to the `jwks_uri` of that issuer's
+ * discovery document. Both are validated fail-closed as https: URLs before any
+ * network fetch.
  */
 export interface VerifyRakomiTokenBaseOptions {
   /**
-   * Expected `iss` claim, matched exactly. Default: `https://api.rakomi.com`. Must be an
-   * https: URL.
+   * Expected `iss` claim, matched exactly: the issuer of the environment whose tokens you accept.
+   * Required, no default — a missing value returns `config/missing_issuer`. Must be an https: URL.
    */
-  issuer?: string;
+  issuer: string;
   /**
    * Full URL of the JWKS document used to verify signatures. Default: the `jwks_uri` named in the
    * issuer's discovery document. Must be an https: URL — this is the key-trust anchor, never
@@ -415,12 +415,15 @@ export interface LogoutTokenPayload {
 }
 
 /**
- * Options for `verifyLogoutToken()`. `issuer`/`jwksUrl` default to the Rakomi platform values,
- * same defaults and same https-only validation as `verifyRakomiToken()`.
+ * Options for `verifyLogoutToken()`. `issuer` is required (no default) and `jwksUrl` defaults to
+ * the issuer's `jwks_uri`, with the same https-only validation as `verifyRakomiToken()`.
  */
 export interface VerifyLogoutTokenOptions {
-  /** Expected `iss` claim, matched exactly. Default: `https://api.rakomi.com`. Must be an https: URL. */
-  issuer?: string;
+  /**
+   * Expected `iss` claim, matched exactly: the issuer of your OpenID Provider environment. Required,
+   * no default — a missing value returns `config/missing_issuer`. Must be an https: URL.
+   */
+  issuer: string;
   /**
    * Full URL of the JWKS document used to verify the signature. Default: the `jwks_uri` named in
    * the issuer's discovery document. Must be an https: URL.

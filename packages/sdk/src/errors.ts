@@ -51,6 +51,7 @@ export const ERROR_CODES = {
   TOKEN_CLIENT_MISMATCH: 'token/client_mismatch',
   TOKEN_INVALID_DPOP_PROOF: 'token/invalid_dpop_proof',
   CONFIG_MISSING_PIN: 'config/missing_pin',
+  CONFIG_MISSING_ISSUER: 'config/missing_issuer',
   CONFIG_INVALID_URL: 'config/invalid_url',
   CONFIG_INVALID_OPTION: 'config/invalid_option',
   CONFIG_INVALID_RESOURCE: 'config/invalid_resource',
@@ -457,6 +458,19 @@ export const CONFIG_MISSING_PIN = () =>
     'verifyRakomiToken requires audience (resource-bound tokens) or requiredTenantId (platform-audience tokens)',
     'Pass audience: "<your resource identifier>" when your clients send resource-bound tokens, or requiredTenantId: "<your tenant id>" otherwise. Verifying with neither would accept tokens issued to any application.',
     'verifyRakomiToken(token, { requiredTenantId: "tenant_..." })',
+  );
+
+/**
+ * A token was presented for verification, but no `issuer` is configured. There is no default
+ * issuer: the expected `iss` is the issuer of the environment whose tokens you accept, and only
+ * you know it. Returned before any network fetch.
+ */
+export const CONFIG_MISSING_ISSUER = () =>
+  createError(
+    'config/missing_issuer',
+    'issuer is required for token verification',
+    'Pass the issuer of the environment whose tokens you accept: the exact iss value its tokens carry, shown for each environment in the dashboard.',
+    'new RakomiClient({ apiKey: "akm_live_xxx", issuer: "https://api.rakomi.com/t/tn_..." })',
   );
 
 /**
