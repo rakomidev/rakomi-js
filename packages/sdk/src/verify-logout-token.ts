@@ -5,6 +5,7 @@ import { decodeProtectedHeader, errors as joseErrors, jwtVerify } from 'jose';
 
 import {
   AUTH_ENVIRONMENT_MISMATCH,
+  CONFIG_MISSING_ISSUER,
   LOGOUT_TOKEN_INVALID_EVENTS,
   LOGOUT_TOKEN_MISSING_CLAIMS,
   LOGOUT_TOKEN_MISSING_SUBJECT,
@@ -22,7 +23,6 @@ import { isAllowedSigningAlgorithm } from './internal/signing-algorithms.js';
 import { JwksCache } from './jwks-cache.js';
 import type { LogoutTokenPayload, VerifyLogoutTokenOptions, VerifyResult } from './types.js';
 
-const DEFAULT_ISSUER = 'https://api.rakomi.com';
 const DEFAULT_CLOCK_TOLERANCE = 30;
 const MAX_CLOCK_TOLERANCE = 120;
 
@@ -101,8 +101,12 @@ export async function verifyLogoutToken(
   options: VerifyLogoutTokenOptions,
 ): Promise<VerifyResult<LogoutTokenPayload>> {
   try {
-    const issuer = options?.issuer ?? DEFAULT_ISSUER;
+    const issuer = options?.issuer;
     const jwksUrl = options?.jwksUrl;
+
+    if (issuer === undefined || issuer === null) {
+      return { ok: false, error: CONFIG_MISSING_ISSUER() };
+    }
 
     if (!isHttpsUrl(issuer)) {
       return { ok: false, error: TOKEN_INVALID_ISSUER() };

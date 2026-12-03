@@ -31,7 +31,6 @@ export {
   resolveAuthorizationEndpoint,
   UntrustedDiscoveryIssuerError,
 } from './discovery.js';
-export { detectEnvironment } from './env-detect.js';
 export type { ErrorCode } from './errors.js';
 export {
   ACCOUNT_LINKING_IDENTITY_NOT_FOUND,
@@ -56,6 +55,7 @@ export {
   CONFIG_INVALID_RESOURCE,
   CONFIG_INVALID_URL,
   CONFIG_MISSING_API_KEY,
+  CONFIG_MISSING_ISSUER,
   CONFIG_MISSING_PIN,
   CONFIG_MISSING_WEBHOOK_SECRET,
   CooldownActiveError,

@@ -18,6 +18,10 @@
  *   the refresh token in place for the next foreground/reconnect attempt — never a sign-out.
  * - Single in-flight refresh Promise — concurrent callers dedupe.
  * - GDPR Art. 17: clear erases tokens AND in-memory state.
+ * - Sign-out clears the device first, then ends the session on the server (revocation + logout).
+ * - A consumed refresh token is never left stored: a token response the SDK cannot use clears the
+ *   session, and a refresh that outlived its session (see `sessionEpoch`) stores and reports
+ *   nothing. The tokens the server issued in either case are ended best effort.
  * - No token values logged anywhere (eslint the project lint guards enforces).
  */
 
@@ -46,7 +50,6 @@ import {
   refreshRetryDelayMs,
   refreshRetryOnceTriggerOf,
   refreshWithOneImmediateRetry,
-  resolveExpectedIssuer,
   type SessionResource,
   type TokenResult,
   type UserResource,
@@ -72,60 +75,14 @@ function bytesToBase64Url(bytes: Uint8Array): string {
 }
 
 /**
- * Default expected `iss` and `aud` claims.
+ * Expected `aud` of Rakomi user-flow access tokens: the platform itself is the resource server, so
+ * `aud` never varies with the deployment host.
  *
- * The platform's `issuer` identifier is a real, per-tenant value ONLY for a tenant that has bound
- * its own custom domain as its issuer host — that tenant's tokens carry `iss` = that host
- * (optionally path-suffixed for a non-default environment). A PLATFORM-HOSTED tenant's `iss` stays
- * the SAME frozen constant across every physical deployment (dev/staging/prod alike — the
- * platform's issuer-signing configuration is validated equal to it everywhere), regardless of
- * which specific rakomi.com host or local-dev host this SDK's configured `baseUrl` names. This SDK
- * only knows its OWN `baseUrl`, never which physical deployment served it, so `baseUrl` alone is
- * NOT a reliable proxy for "this tenant has bound a custom domain" — deriving the expectation from
- * `baseUrl` verbatim for a rakomi.com-family or local-dev host would reject every real token a
- * non-production such deployment actually mints. `deriveDefaultIssuer` below therefore delegates
- * to `@rakomi/sdk-core`'s `resolveExpectedIssuer` (the ONE shared implementation of this two-tier
- * resolution — see that function's own docstring), never re-deriving the platform-host recognition
- * locally.
- *
- * `aud`, in contrast, stays the FROZEN platform identity regardless of host — for Rakomi user-flow
- * (control-plane) access tokens the platform itself is the resource server, so `aud` never varies
- * with the deployment host. Do NOT derive `aud` from `baseUrl` — that would diverge from what the
- * platform actually issues and reject every legitimate token.
- *
- * Defaults remain enforced — neither expectation is made overridable through a bypass;
- * consumer-supplied override is for legitimate multi-issuer test harnesses only.
+ * There is no default `iss`. Every environment is its own issuer with its own signing keys, and the
+ * issuer of the Rakomi platform tenant is just one of them, so the expected issuer is always the one
+ * the app configures (`<RakomiProvider issuer>`); it is never derived from `baseUrl`.
  */
-const RAKOMI_PLATFORM_ISSUER_DEFAULT = 'https://api.rakomi.com';
 const RAKOMI_PLATFORM_AUDIENCE_DEFAULT = 'https://api.rakomi.com';
-
-/**
- * Derive the default expected `iss` for offline verification.
- *
- * Trust anchor is `baseUrl` (the value the consumer configured the provider with), resolved via
- * `@rakomi/sdk-core`'s platform-host-aware `resolveExpectedIssuer`. When `baseUrl` is absent or
- * not a valid absolute URL (a caller constructing `TokenRuntime` directly without it — backward
- * compatibility for an embedder that has not passed it yet), fall back to `tokenEndpoint`'s own
- * origin (the common case, since `tokenEndpoint` defaults to `${baseUrl}/oauth/token`) — this
- * degrades to the byte-identical frozen platform constant for a platform-hosted tenant either way,
- * since its `baseUrl`/`tokenEndpoint` origin is itself a platform host. A last-resort fallback to
- * the hardcoded constant only fires when NEITHER parses as an absolute URL, so construction never
- * throws on a malformed config.
- */
-function deriveDefaultIssuer(options: { baseUrl?: string; tokenEndpoint: string }): string {
-  if (options.baseUrl) {
-    try {
-      new URL(options.baseUrl);
-      return resolveExpectedIssuer(options.baseUrl);
-    } catch {
-    }
-  }
-  try {
-    return new URL(options.tokenEndpoint).origin;
-  } catch {
-    return RAKOMI_PLATFORM_ISSUER_DEFAULT;
-  }
-}
 
 const REFRESH_TOKEN_PREFIX = 'v1:';
 
@@ -136,6 +93,11 @@ export interface TokenRuntimeOptions {
   tenantId: string;
   tokenEndpoint: string;
   /**
+   * RFC 7009 revocation endpoint used at sign-out. Default: `tokenEndpoint` with `/oauth/token`
+   * replaced by `/oauth/revoke`, else `<baseUrl>/oauth/revoke`.
+   */
+  revocationEndpoint?: string;
+  /**
    * JWKS endpoint for offline access-token verification. Default: the `jwks_uri` named in the
    * expected issuer's discovery document, so only that issuer's keys are ever trusted.
    */
@@ -143,14 +105,18 @@ export interface TokenRuntimeOptions {
   /** TTL for the cached JWKS document. Default 24h, clamped to 7 days. */
   jwksTtlMs?: number;
   /**
-   * The consumer-configured API base URL (same value passed to `<RakomiProvider baseUrl>`) — the
-   * trust anchor the default `expectedIssuer` is derived from. Omit only for backward compatibility
-   * with a caller that constructs `TokenRuntime` directly without it; `tokenEndpoint`'s own origin is
-   * then used instead (see `deriveDefaultIssuer`'s doc comment).
+   * The consumer-configured API base URL (same value passed to `<RakomiProvider baseUrl>`). Signing
+   * keys of a platform-hosted issuer are discovered from this deployment; it never names the issuer.
+   * Default: `tokenEndpoint`'s origin.
    */
   baseUrl?: string;
-  /** Expected `iss` and `aud` for jwtVerify (offline). When unset, verify only signature + exp. */
-  expectedIssuer?: string;
+  /**
+   * The issuer of the app's environment: the exact `iss` its tokens carry (`<RakomiProvider issuer>`).
+   * Required. Signing keys come from this issuer's discovery document. Without it
+   * `verifyAccessToken()` accepts no token.
+   */
+  expectedIssuer: string;
+  /** Expected `aud`. Default: the platform audience. */
   expectedAudience?: string | string[];
   storage: KeyValueStore;
   http: HttpClient;
@@ -185,6 +151,8 @@ export class TokenRuntime {
   private readonly clientId: string;
   private readonly tenantId: string;
   private readonly tokenEndpoint: string;
+  private readonly revocationEndpoint: string | undefined;
+  private readonly logoutEndpoint: string | undefined;
   private readonly storage: KeyValueStore;
   private readonly http: HttpClient;
   private readonly crypto: TokenRuntimeOptions['crypto'];
@@ -206,7 +174,7 @@ export class TokenRuntime {
   private readonly deploymentBaseUrl: string | undefined;
   private readonly jwksUriResolver: IssuerJwksUriResolver;
   private readonly jwksTtlMs: number;
-  private readonly expectedIssuer: string | undefined;
+  private readonly expectedIssuer: string;
   private readonly expectedAudience: string | string[] | undefined;
   private accessToken: string | null = null;
   private expiresAtMs: number | null = null;
@@ -214,6 +182,9 @@ export class TokenRuntime {
   private currentSession: SessionResource | null = null;
 
   private refreshInFlight: Promise<boolean> | null = null;
+  private sessionEpoch = 0;
+  private heldRefreshToken: string | null = null;
+  private refreshSlotChain: Promise<void> = Promise.resolve();
   private refreshAttempts = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
@@ -244,6 +215,12 @@ export class TokenRuntime {
     this.clearTimeoutFn = options.clearTimeout ?? globalThis.clearTimeout.bind(globalThis);
     this.explicitJwksUri = options.jwksUri;
     this.deploymentBaseUrl = options.baseUrl ?? originOf(options.tokenEndpoint);
+    const apiBase = this.deploymentBaseUrl?.replace(/\/$/, '');
+    this.revocationEndpoint = options.revocationEndpoint
+      ?? (options.tokenEndpoint.endsWith('/oauth/token')
+        ? `${options.tokenEndpoint.slice(0, -'/oauth/token'.length)}/oauth/revoke`
+        : apiBase === undefined ? undefined : `${apiBase}/oauth/revoke`);
+    this.logoutEndpoint = apiBase === undefined ? undefined : `${apiBase}/v1/auth/logout`;
     this.jwksUriResolver = createIssuerJwksUriResolver({
       fetchDiscoveryDocument: async (url) => {
         const response = await this.http.fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
@@ -255,8 +232,7 @@ export class TokenRuntime {
       },
     });
     this.jwksTtlMs = options.jwksTtlMs ?? 24 * 60 * 60 * 1000;
-    this.expectedIssuer = options.expectedIssuer
-      ?? deriveDefaultIssuer({ baseUrl: options.baseUrl, tokenEndpoint: options.tokenEndpoint });
+    this.expectedIssuer = typeof options.expectedIssuer === 'string' ? options.expectedIssuer.trim() : '';
     this.expectedAudience = options.expectedAudience ?? RAKOMI_PLATFORM_AUDIENCE_DEFAULT;
   }
 
@@ -310,23 +286,69 @@ export class TokenRuntime {
  *
  * Internal API — the consumer-facing tokens-write surface is `Provider.submitOAuthTokens`,
  * which gates this with `validateSubmitNonce`.
+ *
+ * `epoch` (refresh / restore only): the `sessionEpoch` the refresh started in. When the session has
+ * ended or been replaced since, nothing is stored or dispatched and the issued tokens are ended.
+ * Resolves `true` when the tokens were stored and the session published.
+ *
+ * The access token's claims are DECODED, not signature-verified. To an OAuth client an access token
+ * is opaque (RFC 6749 §1.4); this SDK reads its claims only for the app's own state (the signed-in
+ * user and session, and the user-id continuity check), never for an authorization decision: every
+ * API call is authorized by the server, which verifies the token. The token comes straight from the
+ * token or sign-in endpoint over TLS, or from the app's own nonce-gated `submitOAuthTokens`, so a
+ * forged token could only mislabel the app's own display state. `verifyAccessToken` stays
+ * available for offline verification by the app.
  */
-  async setTokens(response: OAuthTokenResponse, source: 'sign_in' | 'refresh' | 'restore' = 'sign_in'): Promise<void> {
+  async setTokens(
+    response: OAuthTokenResponse,
+    source: 'sign_in' | 'refresh' | 'restore' = 'sign_in',
+    epoch: number = this.sessionEpoch,
+  ): Promise<boolean> {
     const user = decodeUser(response.access_token);
-    if (!user) {
-      this.dispatch({ type: 'SIGN_IN_FAILED', error: { code: 'SIGN_IN_FAILED', message: 'Invalid or missing JWT claims' } });
-      return;
+    const sessionDecoded = user ? decodeSession(response.access_token, response.expires_in) : null;
+    if (!user || !sessionDecoded) {
+      return this.rejectIssuedTokens(response, source, epoch, user ? 'Invalid session claims' : 'Invalid or missing JWT claims');
+    }
+
+    if (source !== 'sign_in' && epoch !== this.sessionEpoch) {
+      await this.endIssuedTokens(response);
+      return false;
     }
 
     if (this.currentUser && this.currentUser.id !== user.id) {
       await this.clear({ code: 'SIGN_IN_FAILED', message: 'session_mismatch on token set' });
-      return;
+      await this.endIssuedTokens(response);
+      return false;
     }
 
-    const sessionDecoded = decodeSession(response.access_token, response.expires_in);
-    if (!sessionDecoded) {
-      this.dispatch({ type: 'SIGN_IN_FAILED', error: { code: 'SIGN_IN_FAILED', message: 'Invalid session claims' } });
-      return;
+    const sessionEpoch = source === 'sign_in' ? ++this.sessionEpoch : epoch;
+
+    if (response.refresh_token) {
+      const refreshToken = response.refresh_token;
+      let stored: boolean;
+      try {
+        stored = await this.withRefreshSlot(async (key) => {
+          if (sessionEpoch !== this.sessionEpoch) return false;
+          await this.storage.setItem(key, REFRESH_TOKEN_PREFIX + refreshToken, {
+            keychainAccessible: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY',
+            requireAuthentication: this.biometricEnabled,
+            authenticationPrompt: this.biometricEnabled ? this.biometricPrompt : undefined,
+          });
+          if (sessionEpoch === this.sessionEpoch) this.heldRefreshToken = refreshToken;
+          return true;
+        });
+      } catch {
+        return this.rejectIssuedTokens(response, source, sessionEpoch, 'Refresh token could not be stored');
+      }
+      if (!stored) {
+        await this.endIssuedTokens(response);
+        return false;
+      }
+    }
+
+    if (sessionEpoch !== this.sessionEpoch) {
+      await this.endIssuedTokens(response);
+      return false;
     }
 
     const clampedExpiresIn = Math.max(10, Math.min(86400, Math.floor(response.expires_in)));
@@ -336,20 +358,12 @@ export class TokenRuntime {
     this.currentUser = user;
     this.currentSession = { ...sessionDecoded, isExpiringSoon: false };
 
-    if (response.refresh_token) {
-      const key = await this.resolveStorageKey();
-      await this.storage.setItem(key, REFRESH_TOKEN_PREFIX + response.refresh_token, {
-        keychainAccessible: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY',
-        requireAuthentication: this.biometricEnabled,
-        authenticationPrompt: this.biometricEnabled ? this.biometricPrompt : undefined,
-      });
-    }
-
     if (source === 'refresh') {
       this.dispatch({ type: 'REFRESH_SUCCESS', session: this.currentSession });
     } else if (source === 'sign_in') {
       this.dispatch({ type: 'SIGN_IN_SUCCESS', user, session: this.currentSession });
     }
+    return true;
   }
 
   /**
@@ -378,11 +392,13 @@ export class TokenRuntime {
    * Triggers a refresh — on success dispatches RESTORE_SUCCESS; on failure RESTORE_FAILED.
    */
   async restore(): Promise<boolean> {
+    const epoch = this.sessionEpoch;
     const success = await this.performRefresh({ duringRestore: true });
     if (success && this.currentUser && this.currentSession) {
       this.dispatch({ type: 'RESTORE_SUCCESS', user: this.currentUser, session: this.currentSession });
       return true;
     }
+    if (epoch !== this.sessionEpoch && this.currentUser) return false;
     this.dispatch({ type: 'RESTORE_FAILED' });
     return false;
   }
@@ -403,9 +419,77 @@ export class TokenRuntime {
   }
 
   /**
+   * Sign out: end the session locally first, then on the server, from any state.
+   *
+   * Before the first suspension the session is stopped (epoch advanced, tokens dropped from memory,
+   * retry timer cancelled, `SIGN_OUT` dispatched) and one storage operation is queued that reads the
+   * refresh token and deletes it. Every refresh reads storage through the same queue and checks the
+   * epoch, so nothing can present the token between the stop and the revocation. The token read is
+   * the stored one (the one this runtime holds when a biometric-gated read would prompt), so a
+   * session left stored in an error state or before restore finished is ended too. The server calls
+   * are best effort and use the values captured before:
+   * the RFC 7009 revocation (`client_id` in the body) ends a session issued to the OAuth client; the
+   * logout with the access token held in memory ends a first-party session. A first-party session
+   * without an access token in memory, or with a DPoP-bound one, is cleared locally only.
+   *
+   * A refresh in flight stores and reports nothing (see `sessionEpoch`) and ends the tokens it got.
+   */
+  async signOut(): Promise<void> {
+    const accessToken = this.dpopSession?.isBound === true ? null : this.accessToken;
+    const held = this.heldRefreshToken;
+    const readStored = !(this.biometricEnabled && held !== null);
+    this.stopSession();
+    this.dispatch({ type: 'SIGN_OUT' });
+    const taken = this.withRefreshSlot(async (key) => {
+      let stored: string | null = null;
+      if (readStored) {
+        try {
+          stored = refreshTokenOf(
+            await this.storage.getItem(key, {
+              requireAuthentication: this.biometricEnabled,
+              authenticationPrompt: this.biometricEnabled ? this.biometricPrompt : undefined,
+            }),
+          );
+        } catch {
+        }
+      }
+      try {
+        await this.storage.removeItem(key);
+      } catch {
+      }
+      return stored;
+    });
+    let refreshToken: string | null = null;
+    try {
+      refreshToken = await taken;
+    } catch {
+    }
+    await this.endServerSession(refreshToken ?? held, accessToken);
+  }
+
+  /**
    * Clear all auth state. GDPR Art. 17 erasure.
    */
   async clear(error?: AuthError): Promise<void> {
+    this.stopSession();
+    try {
+      await this.withRefreshSlot((key) => this.storage.removeItem(key));
+    } catch {
+    }
+    if (error) {
+      this.dispatch({ type: 'REFRESH_REVOKED', error });
+    } else {
+      this.dispatch({ type: 'SIGN_OUT' });
+    }
+  }
+
+  /**
+   * End the session in memory, synchronously: advance the epoch (a refresh in flight stores and
+   * reports nothing), drop the tokens, cancel the retry timer.
+   */
+  private stopSession(): void {
+    this.sessionEpoch++;
+    this.heldRefreshToken = null;
     this.accessToken = null;
     this.expiresAtMs = null;
     this.currentUser = null;
@@ -417,16 +501,6 @@ export class TokenRuntime {
     if (this.retryTimer) {
       this.clearTimeoutFn(this.retryTimer);
       this.retryTimer = null;
-    }
-    try {
-      const key = await this.resolveStorageKey();
-      await this.storage.removeItem(key);
-    } catch {
-    }
-    if (error) {
-      this.dispatch({ type: 'REFRESH_REVOKED', error });
-    } else {
-      this.dispatch({ type: 'SIGN_OUT' });
     }
   }
 
@@ -440,6 +514,7 @@ export class TokenRuntime {
  * the stale-while-error fallback keeps verification working until the cached doc itself expires.
  */
   async verifyAccessToken(token: string): Promise<{ ok: true; payload: Record<string, unknown> } | { ok: false; reason: string }> {
+    if (this.expectedIssuer === '') return { ok: false, reason: 'missing_issuer' };
     try {
       const cache = await this.getOrCreateJwksCache();
       const result = await cache.withKeyRotationRetry((keySet) =>
@@ -470,6 +545,81 @@ export class TokenRuntime {
     return this.storageKeyResolved;
   }
 
+  /** Run `op` on the refresh-token slot after every write or delete queued before it. */
+  private withRefreshSlot<T>(op: (key: string) => Promise<T>): Promise<T> {
+    const run = this.refreshSlotChain.then(async () => op(await this.resolveStorageKey()));
+    this.refreshSlotChain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  /**
+   * End a session on the server, best effort: revoke the refresh token (RFC 7009, `client_id` in the
+   * body, the same client the refresh grant authenticates as), then log out with the access token
+   * (`POST /v1/auth/logout`, which ends a first-party session). Failures are swallowed: the local
+   * session is already gone, and the answer reveals nothing the app can act on.
+   */
+  private async endServerSession(refreshToken: string | null, accessToken: string | null): Promise<void> {
+    if (refreshToken !== null && this.revocationEndpoint !== undefined) {
+      try {
+        await this.http.fetch(this.revocationEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+          body: new URLSearchParams({ token: refreshToken, token_type_hint: 'refresh_token', client_id: this.clientId }),
+        });
+      } catch {
+      }
+    }
+    if (accessToken !== null && this.logoutEndpoint !== undefined) {
+      try {
+        await this.http.fetch(this.logoutEndpoint, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+        });
+      } catch {
+      }
+    }
+  }
+
+  /**
+   * End, best effort, tokens the server issued that this runtime will not keep (a refresh that
+   * outlived its session, a response it cannot use): left alone they stay valid until they expire.
+   */
+  private async endIssuedTokens(response: OAuthTokenResponse): Promise<void> {
+    const accessToken = this.dpopSession?.isBound === true || !response.access_token ? null : response.access_token;
+    await this.endServerSession(response.refresh_token || null, accessToken);
+  }
+
+  /**
+   * Refuse a token response the SDK cannot use. A sign-in reports the failure. A refresh or restore
+   * has already rotated the stored token on the server, so the session it belongs to is cleared
+   * (unless it already ended): the consumed token must never be presented again. The issued tokens
+   * are ended either way.
+   */
+  private async rejectIssuedTokens(
+    response: OAuthTokenResponse,
+    source: 'sign_in' | 'refresh' | 'restore',
+    epoch: number,
+    message: string,
+  ): Promise<false> {
+    if (source === 'sign_in') {
+      this.dispatch({ type: 'SIGN_IN_FAILED', error: { code: 'SIGN_IN_FAILED', message } });
+    } else {
+      this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'unusable_token_response' } });
+      await this.clearIfCurrent(epoch, { code: 'REFRESH_FAILED', reason: 'revoked', message });
+    }
+    await this.endIssuedTokens(response);
+    return false;
+  }
+
+  /**
+   * Clear after a refresh failure, unless the session the refresh was for has already ended or been
+   * replaced: an answer about the old session never clears a newer one.
+   */
+  private async clearIfCurrent(epoch: number, error: AuthError): Promise<void> {
+    if (epoch !== this.sessionEpoch) return;
+    await this.clear(error);
+  }
+
   /**
    * The persisted JWKS-cache slot, scoped per-host in addition to per-tenant.
    *
@@ -493,7 +643,7 @@ export class TokenRuntime {
   private jwksHost(): string | null {
     try {
       if (this.explicitJwksUri !== undefined) return new URL(this.explicitJwksUri).hostname;
-      const issuer = this.expectedIssuer === undefined ? '' : encodeURIComponent(this.expectedIssuer);
+      const issuer = encodeURIComponent(this.expectedIssuer);
       const origin = this.deploymentBaseUrl === undefined ? '' : new URL(this.deploymentBaseUrl).hostname;
       return `${origin}.i.${issuer}`;
     } catch {
@@ -504,8 +654,8 @@ export class TokenRuntime {
   /** The JWKS document URL: the explicit override, or the expected issuer's discovered `jwks_uri`. */
   private async currentJwksUri(): Promise<string> {
     if (this.explicitJwksUri !== undefined) return this.explicitJwksUri;
-    if (this.expectedIssuer === undefined) {
-      throw new Error('no expected issuer to discover signing keys from');
+    if (this.expectedIssuer === '') {
+      throw new Error('no issuer configured to discover signing keys from');
     }
     return this.jwksUriResolver.resolve(
       this.expectedIssuer,
@@ -555,14 +705,16 @@ export class TokenRuntime {
 
   private async performRefresh(opts: { duringRestore?: boolean } = {}): Promise<boolean> {
     if (this.refreshInFlight) return this.refreshInFlight;
-    this.refreshInFlight = this.doRefresh(opts).finally(() => {
-      this.refreshInFlight = null;
+    const inFlight: Promise<boolean> = this.doRefresh(opts).finally(() => {
+      if (this.refreshInFlight === inFlight) this.refreshInFlight = null;
     });
-    return this.refreshInFlight;
+    this.refreshInFlight = inFlight;
+    return inFlight;
   }
 
   private async doRefresh(opts: { duringRestore?: boolean }): Promise<boolean> {
     if (this.destroyed) return false;
+    const epoch = this.sessionEpoch;
     this.emitEvent?.({ type: 'refresh_started' });
 
     if (this.biometricEnabled && this.biometric) {
@@ -570,7 +722,7 @@ export class TokenRuntime {
       if (!available) {
         this.emitEvent?.({ type: 'biometric_failed', metadata: { reason: 'unavailable' } });
         if (!opts.duringRestore) {
-          await this.clear({ code: 'REFRESH_FAILED', reason: 'revoked', message: 'Biometric unavailable' });
+          await this.clearIfCurrent(epoch, { code: 'REFRESH_FAILED', reason: 'revoked', message: 'Biometric unavailable' });
         }
         return false;
       }
@@ -579,22 +731,27 @@ export class TokenRuntime {
         this.emitEvent?.({ type: 'biometric_failed', metadata: { reason: result.reason } });
         if (!opts.duringRestore) {
           if (result.reason === 'lockout' || result.reason === 'not_enrolled') {
-            await this.clear({ code: 'REFRESH_FAILED', reason: 'revoked', message: `Biometric ${result.reason}` });
+            await this.clearIfCurrent(epoch, { code: 'REFRESH_FAILED', reason: 'revoked', message: `Biometric ${result.reason}` });
           }
         }
         return false;
       }
     }
 
-    const key = await this.resolveStorageKey();
     let raw: string | null;
     try {
-      raw = await this.storage.getItem(key, {
-        requireAuthentication: this.biometricEnabled,
-        authenticationPrompt: this.biometricEnabled ? this.biometricPrompt : undefined,
-      });
+      raw = await this.withRefreshSlot((key) =>
+        this.storage.getItem(key, {
+          requireAuthentication: this.biometricEnabled,
+          authenticationPrompt: this.biometricEnabled ? this.biometricPrompt : undefined,
+        }),
+      );
     } catch {
       raw = null;
+    }
+    if (epoch !== this.sessionEpoch) {
+      this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'session_ended_during_refresh' } });
+      return false;
     }
 
     if (!raw) {
@@ -602,7 +759,9 @@ export class TokenRuntime {
       return false;
     }
     if (!raw.startsWith(REFRESH_TOKEN_PREFIX)) {
-      await this.storage.removeItem(key).catch(() => undefined);
+      await this.withRefreshSlot(async (slot) => {
+        if (epoch === this.sessionEpoch) await this.storage.removeItem(slot);
+      }).catch(() => undefined);
       this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'invalid_storage_prefix' } });
       return false;
     }
@@ -617,10 +776,9 @@ export class TokenRuntime {
         dpopSession: this.dpopSession,
       });
       if (!dResult.ok) {
-        return this.handleDpopRefreshFailure(dResult.error, opts.duringRestore ?? false);
+        return this.handleDpopRefreshFailure(dResult.error, opts.duringRestore ?? false, epoch);
       }
-      await this.completeRefresh(dResult.tokens, opts.duringRestore ?? false);
-      return true;
+      return this.completeRefresh(dResult.tokens, opts.duringRestore ?? false, epoch);
     }
 
     const outcome = await refreshWithOneImmediateRetry({
@@ -642,14 +800,13 @@ export class TokenRuntime {
     if (!result.ok) {
       this.emitEvent?.({ type: 'refresh_failed', metadata: { code: result.error.code } });
       if (this.isAuthError(result.error)) {
-        await this.clear(result.error);
+        await this.clearIfCurrent(epoch, result.error);
         return false;
       }
-      return this.scheduleRetry(result.error, opts.duringRestore ?? false);
+      return this.scheduleRetry(result.error, opts.duringRestore ?? false, epoch);
     }
 
-    await this.completeRefresh(result.tokens, opts.duringRestore ?? false);
-    return true;
+    return this.completeRefresh(result.tokens, opts.duringRestore ?? false, epoch);
   }
 
   /**
@@ -657,17 +814,32 @@ export class TokenRuntime {
    * attempt at cold start hit a transient failure and `restore()` already returned) is completed
    * here: the tokens are applied as a restore and RESTORE_SUCCESS loads the user, instead of a
    * REFRESH_SUCCESS that would mark the machine authenticated with no user.
+   *
+   * A refresh whose session ended or was replaced while it ran (`epoch` moved on) stores nothing,
+   * dispatches nothing, ends the tokens it got and fails.
    */
-  private async completeRefresh(tokens: OAuthTokenResponse, duringRestore: boolean): Promise<void> {
+  private async completeRefresh(tokens: OAuthTokenResponse, duringRestore: boolean, epoch: number): Promise<boolean> {
+    if (epoch !== this.sessionEpoch) {
+      this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'session_ended_during_refresh' } });
+      await this.endIssuedTokens(tokens);
+      return false;
+    }
     const resumedRestore = this.restorePending;
+    const accepted = await this.setTokens(tokens, duringRestore || resumedRestore ? 'restore' : 'refresh', epoch);
+    if (!accepted) {
+      if (epoch !== this.sessionEpoch) {
+        this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'session_ended_during_refresh' } });
+      }
+      return false;
+    }
     this.restorePending = false;
     this.refreshAttempts = 0;
     this.lastRefreshError = null;
     this.emitEvent?.({ type: 'refresh_succeeded' });
-    await this.setTokens(tokens, duringRestore || resumedRestore ? 'restore' : 'refresh');
     if (resumedRestore && this.currentUser && this.currentSession) {
       this.dispatch({ type: 'RESTORE_SUCCESS', user: this.currentUser, session: this.currentSession });
     }
+    return true;
   }
 
   private isAuthError(error: AuthError): boolean {
@@ -680,16 +852,16 @@ export class TokenRuntime {
  * `auth/invalid_dpop_proof` spike apart from `auth/invalid_refresh_token`
  * (the classes are kept distinct deliberately).
  */
-  private async handleDpopRefreshFailure(error: DpopRefreshError, duringRestore: boolean): Promise<boolean> {
+  private async handleDpopRefreshFailure(error: DpopRefreshError, duringRestore: boolean, epoch: number): Promise<boolean> {
     this.emitEvent?.({ type: 'dpop_refresh_failed', metadata: { code: error.code } });
     if (error.class === 'network') {
-      return this.scheduleRetry(error.cause ?? { code: 'REFRESH_FAILED', reason: 'network', message: error.message }, duringRestore);
+      return this.scheduleRetry(error.cause ?? { code: 'REFRESH_FAILED', reason: 'network', message: error.message }, duringRestore, epoch);
     }
     if (error.class === 'dpop_prover_unavailable') {
       this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'dpop_prover_unavailable' } });
       return false;
     }
-    await this.clear({ code: 'REFRESH_FAILED', reason: 'revoked', message: error.message });
+    await this.clearIfCurrent(epoch, { code: 'REFRESH_FAILED', reason: 'revoked', message: error.message });
     return false;
   }
 
@@ -698,7 +870,8 @@ export class TokenRuntime {
    * budget is spent the typed transient error is surfaced (state `offline_stale` when signed in)
    * and the stored refresh token waits for the next foreground / reconnect / `getToken()`.
    */
-  private scheduleRetry(error: AuthError, duringRestore: boolean): boolean {
+  private scheduleRetry(error: AuthError, duringRestore: boolean, epoch: number): boolean {
+    if (epoch !== this.sessionEpoch) return false;
     const transient = toTransientError(error);
     this.lastRefreshError = transient;
     if (duringRestore) this.restorePending = true;
@@ -730,6 +903,13 @@ export class TokenRuntime {
     }, delay);
     return false;
   }
+}
+
+/** A stored refresh-token value without its integrity prefix, or null (absent, empty, tampered). */
+function refreshTokenOf(raw: string | null): string | null {
+  if (!raw?.startsWith(REFRESH_TOKEN_PREFIX)) return null;
+  const token = raw.slice(REFRESH_TOKEN_PREFIX.length);
+  return token.length > 0 ? token : null;
 }
 
 /**

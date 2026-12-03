@@ -1,3 +1,14 @@
+## 0.11.0 — 2026-12-03
+
+- Security: token verification no longer has a default issuer.
+  - Breaking: `<RakomiProvider>` requires `issuer`: the issuer of your environment, the exact `iss` its tokens carry (for example `https://api.rakomi.com/t/tn_…`, or your custom domain). Without a valid one (an absolute `https` URL; `http` only on localhost) the provider throws at render. Previously the SDK expected an issuer derived from `baseUrl`, which for `https://api.rakomi.com`, any other rakomi.com host or a local development host is the issuer of the Rakomi platform tenant (Rakomi dashboard users), not of your environment: offline verification rejected your own tokens and would have accepted the platform tenant's.
+  - Offline verification reads signing keys from the configured issuer's discovery document and rejects a token whose `iss` differs. With no issuer it accepts no token and fetches no keys.
+- Security: sign-out now ends the session on the server, and a refresh no longer keeps a token after its session ends.
+  - `signOut()` clears the session on the device first, then ends it on the server: it revokes the refresh token (`POST /oauth/revoke`, RFC 7009) and, when an access token is held in memory, calls `POST /v1/auth/logout`. This works in every state (signed in, after an error, before the stored session was restored), because the refresh token is read from storage. Both calls are best effort: a failed call does not fail `signOut()`, and the device is already cleared when they are sent. Previously `signOut()` only cleared the device, and the server session stayed valid until the refresh token expired.
+  - Known limit: a session not issued to an OAuth client (a first-party sign-in, such as password or passkey) can only be ended on the server with its access token. If no access token is held in memory (for example, sign-out before the stored session was restored), or the access token is DPoP-bound, such a session is cleared on the device only and expires on the server.
+  - When a refresh answer carries an access token the SDK cannot read, the session is cleared and the tokens in that answer are revoked. Previously the already-used refresh token stayed stored; presenting it again counts as refresh-token reuse, which makes the server end every session of the user.
+  - A refresh still in flight when the user signs out, or when a new sign-in replaces the session, stores nothing, does not report the user as signed in, ends the tokens it received, and fails. Previously it stored its new refresh token after the sign-out and signed the user back in.
+
 ## 0.10.0 — 2026-11-26
 
 - Breaking: (introduced in 0.9.0, missing from the 0.9.0 and 0.9.1 changelogs) `useRegister().register(email, password, consent)`.

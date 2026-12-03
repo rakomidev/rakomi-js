@@ -25,7 +25,6 @@ import {
   TOKEN_REVOKED,
   TOKEN_TENANT_MISMATCH,
 } from './errors.js';
-import { resolveExpectedIssuer } from './internal/issuer.js';
 import { isAllowedSigningAlgorithm } from './internal/signing-algorithms.js';
 import type { JwksCache } from './jwks-cache.js';
 import type {
@@ -37,27 +36,7 @@ import type {
 } from './types.js';
 import { enforceDpopBinding } from './verify-dpop-binding.js';
 
-const DEFAULT_ISSUER = 'https://api.rakomi.com';
 const AUDIENCE = 'https://api.rakomi.com';
-
-/**
- * Derive the default expected `iss` for offline JWT verification.
- *
- * Trust anchor is `baseUrl` — `RakomiClient`'s own configured value (already validated as an
- * absolute URL by the constructor), resolved via `resolveExpectedIssuer`. Falls back to
- * {@link DEFAULT_ISSUER} only when `baseUrl` is absent or fails to parse — `RakomiClient` always
- * passes a valid one, so this fallback exists only for a caller invoking `verifyToken()` directly
- * without going through `RakomiClient`.
- */
-export function deriveDefaultIssuer(baseUrl: string | undefined): string {
-  if (!baseUrl) return DEFAULT_ISSUER;
-  try {
-    new URL(baseUrl);
-  } catch {
-    return DEFAULT_ISSUER;
-  }
-  return resolveExpectedIssuer(baseUrl);
-}
 
 const REQUIRED_CLAIMS = ['sub', 'tenant_id', 'iss', 'aud', 'exp', 'iat', 'jti'];
 const USER_REQUIRED_CLAIMS = ['email', 'sid'];
@@ -131,21 +110,20 @@ export interface VerifyTokenCoreOptions {
 }
 
 /**
- * Verify a Rakomi access token against the platform audience and the issuer derived from
- * `baseUrl`. A DPoP-bound token (`cnf.jkt`) additionally needs `dpop` — the request's proof,
- * method and URL — or it is rejected with `token/invalid_dpop_proof`.
+ * Verify a Rakomi access token against the platform audience and the configured `issuer` (matched
+ * exactly; there is no default). A DPoP-bound token (`cnf.jkt`) additionally needs `dpop` — the
+ * request's proof, method and URL — or it is rejected with `token/invalid_dpop_proof`.
  */
 export async function verifyToken<T extends TokenPayload = TokenPayload>(
   token: string,
   jwksCache: JwksCache,
   clockTolerance: number,
+  issuer: string,
   sdkEnvironment?: 'live' | 'test',
-  baseUrl?: string,
   dpop?: DpopVerifyOptions,
-  issuer?: string,
 ): Promise<VerifyResult<T>> {
   return verifyTokenWithOptions<T>(token, jwksCache, {
-    issuer: issuer ?? deriveDefaultIssuer(baseUrl),
+    issuer,
     audience: AUDIENCE,
     clockTolerance,
     sdkEnvironment,
