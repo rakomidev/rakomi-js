@@ -24,7 +24,7 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 
-import { createAuthorizationEndpointCache } from '@rakomi/sdk-core';
+import { createAuthorizationEndpointCache, redirectUriShapeError } from '@rakomi/sdk-core';
 
 import { AppearanceContext } from './appearance.js';
 import { EventLog } from './event-log.js';
@@ -374,6 +374,10 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
               const redir = new URL(redirectUrl);
               if (redir.origin !== window.location.origin) {
                 issues.push(`redirectUrl origin (${redir.origin}) ≠ current origin (${window.location.origin})`);
+              }
+              const shapeError = redirectUriShapeError(redirectUrl);
+              if (shapeError !== undefined) {
+                issues.push(`redirectUrl cannot be registered on an OAuth client: ${shapeError}`);
               }
             } catch {
               issues.push('redirectUrl is not a valid URL');

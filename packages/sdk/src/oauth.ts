@@ -23,6 +23,7 @@ import {
   parseRetryAfterSeconds,
   RakomiError,
 } from './errors.js';
+import { redirectUriShapeError } from './internal/redirect-uri.js';
 import { isRefreshRetryOnceStatus, refreshWithOneImmediateRetry } from './internal/refresh-retry-once.js';
 import type {
   AgentTokenRefreshOptions,
@@ -102,6 +103,16 @@ async function withRefreshTokenGate<T extends OAuthTokenResponse>(
   }
 }
 
+/** Throws `oauth/invalid_request` for a redirect URI no OAuth client can register. */
+function assertRedirectUri(redirectUri: string): void {
+  const reason = redirectUriShapeError(redirectUri);
+  if (reason !== undefined) {
+    throw new RakomiError(
+      OAUTH_INVALID_REQUEST(`Redirect URI "${redirectUri}" cannot be registered on an OAuth client: ${reason}`),
+    );
+  }
+}
+
 /**
  * Generate a PKCE code verifier and challenge pair.
  * Uses node:crypto for secure random generation.
@@ -128,8 +139,13 @@ export function generateState(): string {
  * unchanged from previous versions. Callers driving a real top-level browser navigation (a "Sign
  * in" redirect) should resolve `authorizationEndpoint` via {@link resolveAuthorizationEndpoint}
  * first — a bare API-host `/oauth/authorize` navigation returns JSON, not a login form.
+ *
+ * Throws a `RakomiError` (`oauth/invalid_request`) when `redirectUri` does not have a shape an
+ * OAuth client can register (https; http only on a loopback host; a reverse-DNS private-use
+ * scheme; no fragment, no wildcard).
  */
 export function buildAuthorizeUrl(options: AuthorizeUrlOptions): string {
+  assertRedirectUri(options.redirectUri);
   const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
   let scope =
     Array.isArray(options.scope) ? options.scope.join(' ') : (options.scope ?? DEFAULT_SCOPE);
@@ -167,6 +183,7 @@ export async function exchangeCode(
     if (!clientId) {
       throw new RakomiError(OAUTH_MISSING_CLIENT_ID());
     }
+    assertRedirectUri(options.redirectUri);
 
     const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
     const params: Record<string, string> = {
