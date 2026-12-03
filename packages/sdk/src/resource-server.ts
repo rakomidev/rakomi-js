@@ -6,6 +6,7 @@ import {
   CONFIG_INVALID_OPTION,
   CONFIG_INVALID_RESOURCE,
   CONFIG_INVALID_URL,
+  CONFIG_MISSING_ISSUER,
   CONFIG_MISSING_PIN,
   RakomiError,
   TOKEN_MALFORMED,
@@ -22,7 +23,6 @@ import type {
 } from './types.js';
 import { verifyTokenWithOptions } from './verify-token.js';
 
-const DEFAULT_ISSUER = 'https://api.rakomi.com';
 const PLATFORM_AUDIENCE = 'https://api.rakomi.com';
 
 const DEFAULT_CLOCK_TOLERANCE = 30;
@@ -71,6 +71,10 @@ function isHttpsUrl(value: unknown): value is string {
  * Verify a Rakomi-issued access token on a third-party resource server —
  * standalone: no apiKey, no `RakomiClient`.
  *
+ * `options.issuer` is required in both modes: the issuer of the environment
+ * whose tokens you accept, matched exactly. There is no default; without it
+ * the result is `config/missing_issuer`.
+ *
  * Two verification modes, selected by the presence of `options.audience`:
  *
  * - **Mode A (`audience` provided)** — the token's `aud` must equal your
@@ -104,8 +108,12 @@ export async function verifyRakomiToken<T extends TokenPayload = TokenPayload>(
     const opts: Partial<VerifyRakomiTokenAudienceShape> =
       options && typeof options === 'object' ? options : {};
 
-    const issuer = opts.issuer ?? DEFAULT_ISSUER;
+    const issuer = opts.issuer;
     const jwksUrl = opts.jwksUrl;
+
+    if (issuer === undefined || issuer === null) {
+      return { ok: false, error: CONFIG_MISSING_ISSUER() };
+    }
 
     if (!isHttpsUrl(issuer)) {
       return { ok: false, error: CONFIG_INVALID_URL('issuer') };

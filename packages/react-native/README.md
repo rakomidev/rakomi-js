@@ -54,6 +54,7 @@ export default function App() {
   return (
     <RakomiProvider
       publishableKey={process.env.EXPO_PUBLIC_RAKOMI_KEY!}
+      issuer={process.env.EXPO_PUBLIC_RAKOMI_ISSUER!} // the issuer of your environment, e.g. https://api.rakomi.com/t/tn_…
       baseUrl="https://api.rakomi.com"
       redirectUri="myapp://callback"
     >
@@ -63,6 +64,11 @@ export default function App() {
   );
 }
 ```
+
+`issuer` is required and has no default: pass the issuer of your environment, the exact `iss` its tokens carry
+(for example `https://api.rakomi.com/t/tn_…`, or your custom domain). Every environment is its own issuer with its
+own signing keys. The provider throws at render without a valid `issuer` (an absolute `https` URL; `http` only on
+localhost).
 
 ## What's included
 
@@ -136,6 +142,7 @@ const passkeys = createNativePasskeyAdapter({ module: NativeModules.MyPasskeyMod
 // name it explicitly — spread the default and attach the slot. There is no `passkeys` shorthand prop.
 <RakomiProvider
   publishableKey={process.env.EXPO_PUBLIC_RAKOMI_KEY!}
+  issuer={process.env.EXPO_PUBLIC_RAKOMI_ISSUER!} // the issuer of your environment, e.g. https://api.rakomi.com/t/tn_…
   baseUrl="https://api.rakomi.com"
   redirectUri="myapp://callback"
   nativeAdapter={{ ...createDefaultExpoAdapter(), passkeys }}

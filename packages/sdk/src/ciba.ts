@@ -96,7 +96,8 @@ interface CibaContext {
 }
 
 function basicAuth(clientId: string, secret: string): string {
-  const raw = `${clientId}:${secret}`;
+  const formEncode = (v: string) => encodeURIComponent(v).replace(/%20/g, '+');
+  const raw = `${formEncode(clientId)}:${formEncode(secret)}`;
   if (typeof Buffer !== 'undefined') return `Basic ${Buffer.from(raw).toString('base64')}`;
   return `Basic ${btoa(raw)}`;
 }

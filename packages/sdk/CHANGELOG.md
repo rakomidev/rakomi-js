@@ -1,3 +1,12 @@
+## 0.16.0 — 2026-12-03
+
+- Security: token verification no longer has a default issuer.
+  - Breaking: `RakomiClient.verifyToken()` and `middleware()` need `issuer` in the client config. Without it they return `config/missing_issuer` and accept no token; no keys are fetched. Previously a client without `issuer` expected the issuer derived from `baseUrl`, which for `https://api.rakomi.com` (the default), any other rakomi.com host or a local development host is the platform issuer, so it accepted access tokens the Rakomi platform tenant issues (Rakomi dashboard users) instead of only the tokens of your environment. Set `issuer` to the issuer of the environment whose tokens you accept (the exact `iss` its tokens carry). A client used only for the management API (flags, credentials and the like) still needs no `issuer`.
+  - Breaking: `verifyRakomiToken()` and `verifyLogoutToken()` require `issuer` (no longer optional, no longer defaulting to `https://api.rakomi.com`). A call without it returns `config/missing_issuer` before any network fetch.
+  - New error code `config/missing_issuer` (`ERROR_CODES.CONFIG_MISSING_ISSUER`, `CONFIG_MISSING_ISSUER()`).
+  - `rakomi-doctor` requires `--issuer` and checks token verification against it; it no longer falls back to `--base-url`.
+- `client.tokens.exchange()` and the CIBA calls now form-encode the client ID and secret before they are put in the HTTP Basic `Authorization` header, as RFC 6749 §2.3.1 requires. A client ID or secret made only of letters, digits, `-`, `.`, `_` and `~` is sent exactly as before.
+
 ## 0.15.0 — 2026-11-23
 
 - Breaking: `rakomi-doctor` no longer accepts `--api-key`; a key on the command line leaks into shell history and the process list. It now exits with an error when the flag is given. Set the `RAKOMI_API_KEY` environment variable instead.

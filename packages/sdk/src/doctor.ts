@@ -93,10 +93,11 @@ const TOKEN_ERROR_PREFIX = 'token/';
 export async function checkTokenVerification(
   baseUrl: string,
   apiKey: string,
+  issuer: string,
 ): Promise<CheckResult> {
   try {
     const { RakomiClient } = await import('./client.js');
-    const ca = new RakomiClient({ apiKey, baseUrl });
+    const ca = new RakomiClient({ apiKey, baseUrl, issuer });
     const result = await Promise.race([
       ca.verifyToken('test'),
       new Promise<never>((_, reject) =>
@@ -160,7 +161,13 @@ export function parseArgs(
     }
   }
 
-  return { baseUrl, apiKey, issuer: issuer ?? baseUrl };
+  if (!issuer) {
+    throw new DoctorUsageError(
+      '--issuer is required: pass the issuer of the environment whose tokens you accept (the `iss` claim of its tokens)',
+    );
+  }
+
+  return { baseUrl, apiKey, issuer };
 }
 
 function readEnv(): Record<string, string | undefined> {
@@ -186,7 +193,7 @@ async function main(): Promise<void> {
   results.push(await checkJwks(issuer));
   process.stdout.write(formatResult(results[results.length - 1]!) + '\n');
 
-  results.push(await checkTokenVerification(baseUrl, apiKey));
+  results.push(await checkTokenVerification(baseUrl, apiKey, issuer));
   process.stdout.write(formatResult(results[results.length - 1]!) + '\n');
 
   const passedCount = results.filter((r) => r.passed).length;

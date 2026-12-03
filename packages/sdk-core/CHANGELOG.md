@@ -1,3 +1,8 @@
+## 0.11.0 — 2026-12-03
+
+- Security: no issuer is derived from a base URL in the public API.
+  - Breaking: `resolveExpectedIssuer()` is no longer exported. It mapped any rakomi.com or local development base URL to the issuer of the Rakomi platform tenant, which is not the issuer of your environment's tokens. Verify a token against the issuer of your environment (the exact `iss` its tokens carry); there is no default. The SDKs built on this package take that issuer as configuration. `discoveryOriginFor()` stays: it only chooses where the configured issuer's discovery document is fetched from, and the document must name that issuer exactly.
+
 ## 0.10.0 — 2026-11-26
 
 - Bot challenge (Cloudflare Turnstile) on the public auth endpoints. An environment can require that register, password sign-in and forgot-password, called with a publishable key, carry a Turnstile token.

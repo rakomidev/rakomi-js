@@ -115,21 +115,11 @@ export function enumeratePublishablePackages(repoRoot = REPO_ROOT, opts = {}) {
 }
 
 const JS_PUBLISH_WORKFLOW_PATH = 'public-repo-template/.github/workflows/publish.yml'
-const SWIFT_RELEASE_WORKFLOW_PATH = '.github/workflows/swift-release.yml'
-const FLUTTER_RELEASE_WORKFLOW_PATH = '.github/workflows/flutter-release.yml'
 
 function extractJsNamespaces(text) {
   const ns = new Set()
   for (const m of text.matchAll(/^\s*-\s*["']?([a-z][a-z0-9-]*)\/v\[0-9\]/gim)) ns.add(m[1])
   return ns
-}
-
-function extractSwiftNamespaces(text) {
-  return /^\s*-\s*["']?swift-v\*/im.test(text) ? new Set(['swift']) : new Set()
-}
-
-function extractFlutterNamespaces(text) {
-  return /^\s*-\s*["']?flutter-v\*/im.test(text) ? new Set(['flutter']) : new Set()
 }
 
 export const JS_TAG_NAMESPACE_PROVIDER = Object.freeze({
@@ -138,25 +128,9 @@ export const JS_TAG_NAMESPACE_PROVIDER = Object.freeze({
   extractNamespaces: extractJsNamespaces,
 })
 
-export const SWIFT_TAG_NAMESPACE_PROVIDER = Object.freeze({
-  registry: 'spm',
-  workflowPath: SWIFT_RELEASE_WORKFLOW_PATH,
-  extractNamespaces: extractSwiftNamespaces,
-})
-
-export const FLUTTER_TAG_NAMESPACE_PROVIDER = Object.freeze({
-  registry: 'pub',
-  workflowPath: FLUTTER_RELEASE_WORKFLOW_PATH,
-  extractNamespaces: extractFlutterNamespaces,
-})
-
 export const DEFAULT_TAG_NAMESPACE_PROVIDERS = Object.freeze([JS_TAG_NAMESPACE_PROVIDER])
 
-export const ALL_TAG_NAMESPACE_PROVIDERS = Object.freeze([
-  JS_TAG_NAMESPACE_PROVIDER,
-  SWIFT_TAG_NAMESPACE_PROVIDER,
-  FLUTTER_TAG_NAMESPACE_PROVIDER,
-])
+export const ALL_TAG_NAMESPACE_PROVIDERS = Object.freeze([JS_TAG_NAMESPACE_PROVIDER])
 
 export function assertPublishTagNamespaceParity(packages, opts = {}) {
   let providers = opts.providers || DEFAULT_TAG_NAMESPACE_PROVIDERS
