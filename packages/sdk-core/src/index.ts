@@ -177,6 +177,7 @@ export type { VerifyTotpInput, VerifyTotpResult } from './oauth/mfa.js';
 export { MfaStepUpRequiredError, MfaStepUpUnavailableError, verifyTotp } from './oauth/mfa.js';
 export type { PkceChallenge } from './oauth/pkce.js';
 export { base64url, generatePkce } from './oauth/pkce.js';
+export { assertRedirectUriShape, InvalidRedirectUriError, redirectUriShapeError } from './oauth/redirect-uri.js';
 export {
   isDefinitiveRefreshRejection,
   isRefreshRetryOnceStatus,
