@@ -29,7 +29,7 @@ import { RakomiProvider, SignIn } from '@rakomi/react';
 
 export function App() {
   return (
-    <RakomiProvider clientId="01961234-5678-7abc-8def-0123456789ab">
+    <RakomiProvider clientId="01961234-5678-7abc-8def-0123456789ab" issuer="https://api.rakomi.com/t/tn_your_tenant">
       <SignIn />
     </RakomiProvider>
   );
@@ -58,7 +58,7 @@ The SDK ships with 5 GA locales: **English (`en`)**, **Polish (`pl`)**, **German
 ### Explicit locale
 
 ```tsx
-<RakomiProvider clientId="01961234-5678-7abc-8def-0123456789ab" locale="de">
+<RakomiProvider clientId="01961234-5678-7abc-8def-0123456789ab" issuer="https://api.rakomi.com/t/tn_your_tenant" locale="de">
   <SignIn />
 </RakomiProvider>
 ```
@@ -77,7 +77,7 @@ locale (`GET /v1/public/tenant-config`), then the browser's `navigator.language`
 then `'en'`.
 
 ```tsx
-<RakomiProvider clientId="01961234-5678-7abc-8def-0123456789ab">
+<RakomiProvider clientId="01961234-5678-7abc-8def-0123456789ab" issuer="https://api.rakomi.com/t/tn_your_tenant">
   <SignIn />
 </RakomiProvider>
 ```
@@ -96,7 +96,7 @@ const overrides: Partial<Translations> = {
   'signIn.submitButton': 'Let me in',
 };
 
-<RakomiProvider clientId="01961234-5678-7abc-8def-0123456789ab" locale="en" translations={overrides}>
+<RakomiProvider clientId="01961234-5678-7abc-8def-0123456789ab" issuer="https://api.rakomi.com/t/tn_your_tenant" locale="en" translations={overrides}>
   <SignIn />
 </RakomiProvider>;
 ```

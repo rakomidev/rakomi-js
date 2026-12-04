@@ -58,7 +58,8 @@ export function useMagicLink(): UseMagicLinkResult {
       const result = await coreVerifyMagicLink({ http: ctx.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, token });
       if (result.ok && 'tokens' in result) {
         const nonce = await ctx.beginAuthFlow();
-        await ctx.submitOAuthTokens(result.tokens, nonce);
+        const stored = await ctx.submitOAuthTokens(result.tokens, nonce);
+        if (!stored.ok) return { ok: false, error: stored.error };
       } else if (!result.ok && 'error' in result) {
         emitError(ctx.events, result.error);
       }
@@ -83,7 +84,8 @@ export function useEmailOtp(): UseEmailOtpResult {
       const result = await coreVerifyEmailOtp({ http: ctx.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, email, code });
       if (result.ok && 'tokens' in result) {
         const nonce = await ctx.beginAuthFlow();
-        await ctx.submitOAuthTokens(result.tokens, nonce);
+        const stored = await ctx.submitOAuthTokens(result.tokens, nonce);
+        if (!stored.ok) return { ok: false, error: stored.error };
       } else if (!result.ok && 'error' in result) {
         emitError(ctx.events, result.error);
       }
@@ -158,7 +160,8 @@ export function usePasswordSignIn(): UsePasswordSignInResult {
       const result = await coreSignInWithPassword({ ...options, http: ctx.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, email, password });
       if (result.ok) {
         const nonce = await ctx.beginAuthFlow();
-        await ctx.submitOAuthTokens(result.tokens, nonce);
+        const stored = await ctx.submitOAuthTokens(result.tokens, nonce);
+        if (!stored.ok) return { ok: false, error: stored.error };
       } else if ('error' in result) {
         emitError(ctx.events, result.error);
       }
@@ -202,12 +205,13 @@ export function useMfa(): UseMfaResult {
       const result = await coreVerifyTotp({ http: ctx.http, endpoint: url, apiKey: ctx.publishableKey, challengeToken, code });
       if (result.ok) {
         const nonce = await ctx.beginAuthFlow();
-        await ctx.submitOAuthTokens({
+        const stored = await ctx.submitOAuthTokens({
           access_token: result.tokens.access_token,
           token_type: result.tokens.token_type,
           expires_in: result.tokens.expires_in,
           refresh_token: result.tokens.refresh_token,
         }, nonce);
+        if (!stored.ok) return { ok: false, error: stored.error };
         ctx.events.push({ type: 'signed_in', severity: 'info', metadata: { method: 'mfa_totp' } });
         return { ok: true };
       }

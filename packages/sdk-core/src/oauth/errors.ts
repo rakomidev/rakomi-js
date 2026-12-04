@@ -7,7 +7,7 @@
 
 import { extractRequestId } from '../internal/request-id.js';
 import type { AuthError } from '../types/auth-error.js';
-import { isDefinitiveRefreshRejection, isTransientStatus } from './refresh-retry.js';
+import { isApiKeyRejection, isDefinitiveRefreshRejection, isTransientStatus } from './refresh-retry.js';
 
 /** Map an RFC 6749 error response to a typed AuthError. */
 export function parseOAuthCallbackError(
@@ -40,7 +40,8 @@ export function parseOAuthCallbackError(
  * For `'refresh'`, only a definitive rejection (see `isDefinitiveRefreshRejection`) is
  * `REFRESH_FAILED` with `reason: 'revoked'`. A 5xx, 429 or 408 is `REFRESH_FAILED` with
  * `reason: 'network'` — the session survives a server outage or a rate limit, and the runtime
- * retries. Any other rejection is `CODE_EXCHANGE_FAILED`. Every variant keeps the HTTP `status`
+ * retries. A code rejecting the publishable key (`invalid_api_key`, …) is `INVALID_CONFIG` (with its
+ * `status` and `oauthError`) and the session is kept; the runtime does not retry it on its own. Any other rejection is `CODE_EXCHANGE_FAILED`. Every variant keeps the HTTP `status`
  * and the server's `oauthError` code, and a transient one keeps `retryAfterMs`.
  */
 export function parseTokenEndpointError(
@@ -66,6 +67,10 @@ export function parseTokenEndpointError(
       ...detail,
       ...(retryAfterMs !== undefined && { retryAfterMs }),
     };
+  }
+
+  if (isApiKeyRejection(oauthError)) {
+    return { code: 'INVALID_CONFIG', message: description, ...detail };
   }
 
   if (isDefinitiveRefreshRejection(status, oauthError)) {

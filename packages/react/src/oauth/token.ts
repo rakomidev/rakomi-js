@@ -9,6 +9,7 @@
 import {
   isSettledRefreshResult,
   parseRetryAfterMs,
+  refreshErrorCodeOf,
   refreshOutcomeUnknownError,
   refreshRetryOnceTriggerOf,
   refreshWithOneImmediateRetry,
@@ -22,7 +23,8 @@ const DEFAULT_BASE_URL = 'https://api.rakomi.com';
 
 type TokenResult =
   | { ok: true; data: OAuthTokenResponse }
-  | { ok: false; error: import('../types.js').AuthError };
+  /** `outcomeUnknown`: the server may have rotated the refresh token (a retry did not settle it). */
+  | { ok: false; error: import('../types.js').AuthError; outcomeUnknown?: true };
 
 /**
  * Exchange an authorization code for tokens.
@@ -62,21 +64,37 @@ export async function refreshToken(options: {
   refreshToken: string;
   clientId: string;
   baseUrl?: string;
+  /**
+   * A first-party session (a direct, anonymous, magic-link, code or passkey sign-in): it refreshes at
+   * `POST /v1/auth/refresh` (JSON body, the client id as `X-API-Key`), because the token endpoint
+   * answers a session bound to no OAuth client `invalid_grant`. Same contract as the native SDKs.
+   */
+  firstParty?: boolean;
 }): Promise<TokenResult> {
   const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
-  const body = new URLSearchParams({
-    grant_type: 'refresh_token',
-    refresh_token: options.refreshToken,
-    client_id: options.clientId,
-  });
+  const request: TokenHttpRequest = options.firstParty === true
+    ? {
+        url: `${baseUrl}/v1/auth/refresh`,
+        headers: { 'Content-Type': 'application/json', 'X-API-Key': options.clientId },
+        body: JSON.stringify({ refresh_token: options.refreshToken }),
+      }
+    : {
+        url: `${baseUrl}/oauth/token`,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: options.refreshToken,
+          client_id: options.clientId,
+        }),
+      };
 
   const outcome = await refreshWithOneImmediateRetry({
-    send: () => tokenRequest(baseUrl, body, 'refresh'),
+    send: () => tokenRequest(baseUrl, request, 'refresh'),
     retryOnceTrigger: refreshRetryOnceTriggerOf,
     isSettled: isSettledRefreshResult,
   });
   if (outcome.uncertainAfter !== undefined) {
-    return { ok: false, error: refreshOutcomeUnknownError(outcome.uncertainAfter) };
+    return { ok: false, error: refreshOutcomeUnknownError(outcome.uncertainAfter), outcomeUnknown: true };
   }
   return outcome.result;
 }
@@ -89,7 +107,17 @@ export async function refreshToken(options: {
  * transient (`'network'`), while a 2xx whose body cannot be read is terminal (`'revoked'` with the
  * 2xx `status`): the server already rotated the refresh token, so it must never be sent again.
  */
-async function tokenRequest(baseUrl: string, body: URLSearchParams, context: 'exchange' | 'refresh'): Promise<TokenResult> {
+/** The HTTP request of a token call: the token endpoint (form body) or /v1/auth/refresh (JSON). */
+interface TokenHttpRequest {
+  url: string;
+  headers: Record<string, string>;
+  body: URLSearchParams | string;
+}
+
+async function tokenRequest(baseUrl: string, input: URLSearchParams | TokenHttpRequest, context: 'exchange' | 'refresh'): Promise<TokenResult> {
+  const request: TokenHttpRequest = input instanceof URLSearchParams
+    ? { url: `${baseUrl}/oauth/token`, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: input }
+    : input;
   const failure = (message: string): TokenResult =>
     context === 'exchange'
       ? { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message } }
@@ -101,10 +129,10 @@ async function tokenRequest(baseUrl: string, body: URLSearchParams, context: 'ex
 
   let response: Response;
   try {
-    response = await sdkFetch(`${baseUrl}/oauth/token`, {
+    response = await sdkFetch(request.url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body,
+      headers: request.headers,
+      body: request.body,
     });
   } catch (err) {
     return failure(normalizeNetworkError(err));
@@ -118,7 +146,11 @@ async function tokenRequest(baseUrl: string, body: URLSearchParams, context: 'ex
   }
 
   if (!response.ok) {
-    const errorBody = (typeof json === 'object' && json !== null ? json : {}) as { error?: string; error_description?: string; request_id?: string };
+    const code = refreshErrorCodeOf(json);
+    const errorBody = {
+      ...((typeof json === 'object' && json !== null ? json : {}) as { error?: string; error_description?: string; request_id?: string }),
+      ...(code !== undefined ? { error: code } : {}),
+    };
     const retryAfterMs = parseRetryAfterMs(response.headers.get('Retry-After'), Date.now());
     return { ok: false, error: parseTokenEndpointError(response.status, errorBody, context, retryAfterMs) };
   }
@@ -143,6 +175,12 @@ async function tokenRequest(baseUrl: string, body: URLSearchParams, context: 'ex
     expires_in: r['expires_in'],
     ...(typeof r['refresh_token'] === 'string' && r['refresh_token'].length > 0
       ? { refresh_token: r['refresh_token'] }
+      : {}),
+    ...(context === 'exchange' &&
+    typeof r['id_token'] === 'string' &&
+    r['id_token'].length > 0 &&
+    r['id_token'].length <= 16384
+      ? { id_token: r['id_token'] }
       : {}),
   };
   return { ok: true, data };

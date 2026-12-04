@@ -77,7 +77,8 @@ function UserButtonInner(props: UserButtonProps): React.ReactElement | null {
     signingOut.current = true;
     setOpen(false);
     try {
-      await auth.signOut();
+      const result = await auth.signOut();
+      if (result.browserSession === 'redirecting') return;
       if (afterSignOutUrl && typeof window !== 'undefined') {
         if (isSafeRedirectUrl(afterSignOutUrl)) window.location.href = afterSignOutUrl;
       }

@@ -54,7 +54,21 @@ export type AuthError =
       oauthError?: string;
     }
   | { code: 'SIGN_IN_FAILED'; message: string; requestId?: string }
-  | { code: 'INVALID_CONFIG'; message: string; requestId?: string }
+  | {
+      /**
+       * The SDK's configuration is wrong. From a first-party refresh: the server refused the
+       * publishable key (`invalid_api_key`, `api_key_over_plan_limit`, …); the session is kept and
+       * the runtime does not retry the refresh on its own — the next `getToken()`, reconnect or
+       * focus tries again.
+       */
+      code: 'INVALID_CONFIG';
+      message: string;
+      requestId?: string;
+      /** HTTP status of the response, when a server answered. */
+      status?: number;
+      /** The error code the server sent (`invalid_api_key`, …), when it sent one. */
+      oauthError?: string;
+    }
   | { code: 'NETWORK_ERROR'; message: string; requestId?: string }
   | { code: 'PROVIDER_ERROR'; message: string; requestId?: string }
   | {

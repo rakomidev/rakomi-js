@@ -127,6 +127,8 @@ export type {
   SessionResource,
   SignInOptions,
   SignInResult,
+  SignOutOptions,
+  SignOutResult,
   SwitchOrgResult,
   TabSyncMessage,
   ThemeMode,

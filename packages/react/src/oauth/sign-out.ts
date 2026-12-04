@@ -1,0 +1,292 @@
+/**
+ * Sign-out beyond the browser tab: the server session (RFC 7009 token revocation, or the
+ * first-party logout) and the hosted login (OpenID Connect RP-Initiated Logout 1.0). The same
+ * contract as the React Native, Swift and Flutter SDKs.
+ *
+ * Every endpoint comes from the configured issuer's discovery document: its `issuer` must equal the
+ * configured one, and the revocation and end-session endpoints it names must be https (plain http
+ * only on localhost), or the document is refused whole. No endpoint is ever guessed.
+ */
+
+import { type AuthError, discoveryOriginFor, getErrorMessage, issuerDiscoveryUrls } from '@rakomi/sdk-core';
+
+import type { SdkFetchFn } from '../lib/fetch-client.js';
+
+/** What `signOut()` achieved beyond the local session, which ends in every outcome. */
+export interface SignOutResult {
+  /**
+   * The server session. `ended`: the revocation (a hosted-login session) or the first-party logout
+   * (any other sign-in) answered with success. `not_confirmed`: the SDK could not confirm the end
+   * after its retries (offline, no published revocation endpoint, a 429 or 5xx that did not clear,
+   * a refusal) or could not attempt it (a first-party session without an access token in memory);
+   * `serverError` says why, and the server session lives until it expires. A session stored without
+   * a recorded kind tries both ends and is `ended` when either confirms. `none`: no session.
+   */
+  serverSession: 'ended' | 'not_confirmed' | 'none';
+  serverError?: AuthError;
+  /**
+   * The hosted login kept by the browser. `redirecting`: the page is navigating to the issuer's
+   * logout page; when it returns to `postLogoutRedirectUrl` with the `state` sent, the provider
+   * emits a `signed_out` event whose `metadata.browserSession` is `ended` (otherwise `not_ended`).
+   * `not_requested`: `endBrowserSession: false`. `not_needed`: the session did not come from the
+   * hosted login. `not_ended`: the hosted login may still remember the user; `browserReason` says
+   * why (`id_token_missing`, `discovery_unavailable`, `discovery_untrusted`,
+   * `end_session_endpoint_missing` or `post_logout_redirect_url_missing`).
+   */
+  browserSession: 'redirecting' | 'ended' | 'not_requested' | 'not_needed' | 'not_ended';
+  browserReason?: string;
+}
+
+/** Options of `signOut()`. */
+export interface SignOutOptions {
+  /** End the hosted login kept by the browser too (navigates to the issuer's logout page). Default true. */
+  endBrowserSession?: boolean;
+}
+
+/** The endpoints of the issuer's discovery document sign-out uses. */
+export interface IssuerMetadata {
+  revocationEndpoint?: string;
+  endSessionEndpoint?: string;
+}
+
+/**
+ * How a session ends on the server, recorded at sign-in: a hosted-login session is issued to the
+ * OAuth client and ends by the RFC 7009 revocation of its refresh token; a first-party session
+ * (password, magic link, code, passkey, anonymous) only by `POST /v1/auth/logout` with its access
+ * token, since the revocation endpoint ends only sessions of the client that presents the token.
+ */
+export type SessionKind = 'client' | 'first_party';
+
+/** The server side of a sign-out. */
+export type ServerSignOutOutcome =
+  | { serverSession: 'ended' }
+  | { serverSession: 'not_confirmed'; serverError: AuthError }
+  | { serverSession: 'none' };
+
+/** Delays between attempts after a transient failure (offline, 429, 5xx): two retries. */
+export const SIGN_OUT_BACKOFF_MS: readonly number[] = [500, 2000];
+
+/** Upper bound on a server-supplied `Retry-After` honoured during sign-out. */
+const SIGN_OUT_MAX_RETRY_AFTER_MS = 5000;
+
+export class SignOutAttemptError extends Error {
+  constructor(readonly authError: AuthError, readonly retryable: boolean) {
+    super(getErrorMessage(authError));
+  }
+}
+
+function isHttpsOrLocalhost(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  try {
+    const url = new URL(raw);
+    if (url.protocol === 'https:') return url.hostname !== '';
+    return url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
+  } catch {
+    return false;
+  }
+}
+
+function sameIssuer(a: string, b: string): boolean {
+  return a.replace(/\/$/, '') === b.replace(/\/$/, '');
+}
+
+function isTransientStatus(status: number): boolean {
+  return status >= 500 || status === 429 || status === 408;
+}
+
+/** `Retry-After` delta-seconds in ms (an HTTP-date or nothing yields `undefined`). */
+function retryAfterMsOf(header: string | null): number | undefined {
+  if (header === null) return undefined;
+  const value = header.trim();
+  if (value.length === 0 || value.length > 9) return undefined;
+  for (const ch of value) if (ch < '0' || ch > '9') return undefined;
+  return Number(value) * 1000;
+}
+
+export interface IssuerMetadataSource {
+  /** The issuer's discovery document; throws `SignOutAttemptError`. Read once, then cached. */
+  get(): Promise<IssuerMetadata>;
+}
+
+/**
+ * The configured issuer's discovery document, tried in the RFC 8414 then the OpenID Connect form.
+ * A transport failure or an error status is an outage (retryable); a document that names another
+ * issuer or a non-https endpoint is refused (`discovery_untrusted`, not retried).
+ */
+export function createIssuerMetadataSource(options: {
+  issuer: string;
+  baseUrl: string;
+  fetch: SdkFetchFn;
+}): IssuerMetadataSource {
+  let cached: IssuerMetadata | null = null;
+  return {
+    async get(): Promise<IssuerMetadata> {
+      if (cached) return cached;
+      const issuer = options.issuer;
+      let lastError: unknown = null;
+      for (const url of issuerDiscoveryUrls(issuer, discoveryOriginFor(issuer, options.baseUrl))) {
+        let response: Response;
+        try {
+          response = await options.fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
+        } catch (err) {
+          lastError = err;
+          continue;
+        }
+        if (response.status === 404) continue;
+        if (!response.ok) {
+          lastError = new SignOutAttemptError({ code: 'NETWORK_ERROR', message: 'discovery_unavailable' }, true);
+          continue;
+        }
+        const doc = ((await response.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+        if (typeof doc['issuer'] !== 'string' || !sameIssuer(doc['issuer'], issuer)) {
+          throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'discovery_untrusted' }, false);
+        }
+        const metadata: IssuerMetadata = {};
+        for (const [name, field] of [
+          ['revocation_endpoint', 'revocationEndpoint'],
+          ['end_session_endpoint', 'endSessionEndpoint'],
+        ] as const) {
+          const value = doc[name];
+          if (value === undefined || value === null) continue;
+          if (!isHttpsOrLocalhost(value)) {
+            throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'discovery_untrusted' }, false);
+          }
+          metadata[field] = value;
+        }
+        cached = metadata;
+        return metadata;
+      }
+      if (lastError instanceof SignOutAttemptError) throw lastError;
+      throw new SignOutAttemptError(
+        { code: lastError === null ? 'INVALID_CONFIG' : 'NETWORK_ERROR', message: 'discovery_unavailable' },
+        lastError !== null,
+      );
+    },
+  };
+}
+
+export interface EndServerSessionInput {
+  /** The kind recorded at sign-in (`null`: none recorded). */
+  kind: SessionKind | null;
+  /** The stored refresh token (a client session: revoked at the issuer's `revocation_endpoint`). */
+  refreshToken: string | null;
+  /** The access token held in memory (a first-party session: logged out with it). */
+  accessToken: string | null;
+  /** The stored refresh token could not be read: whether a session is stored is unknown. */
+  unreadable?: boolean;
+  clientId: string;
+  /** `POST` with the access token as Bearer; ends a first-party session. */
+  logoutEndpoint: string;
+  metadata: IssuerMetadataSource;
+  fetch: SdkFetchFn;
+  backoffMs?: readonly number[];
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * End a session on the server, by its recorded kind: a client session by the revocation of its
+ * refresh token (RFC 7009 at the issuer's `revocation_endpoint`, `client_id` in the body), a
+ * first-party session by the logout with its access token. A transport failure, a 429 or a 5xx is
+ * retried twice (a `Retry-After` up to five seconds is honoured); the outcome says whether the
+ * server confirmed the end. A session that cannot be ended is `not_confirmed`, never `none`.
+ */
+export async function endServerSession(input: EndServerSessionInput): Promise<ServerSignOutOutcome> {
+  const backoffMs = input.backoffMs ?? SIGN_OUT_BACKOFF_MS;
+  const sleep = input.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  const revokeOnce = async (refreshToken: string): Promise<Response> => {
+    let metadata: IssuerMetadata;
+    try {
+      metadata = await input.metadata.get();
+    } catch (err) {
+      if (err instanceof SignOutAttemptError) throw err;
+      throw new SignOutAttemptError({ code: 'NETWORK_ERROR', message: 'discovery_unavailable' }, true);
+    }
+    if (metadata.revocationEndpoint === undefined) {
+      throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'revocation_endpoint_missing' }, false);
+    }
+    return input.fetch(metadata.revocationEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      body: new URLSearchParams({ token: refreshToken, token_type_hint: 'refresh_token', client_id: input.clientId }),
+    });
+  };
+
+  const logoutOnce = (accessToken: string): Promise<Response> =>
+    input.fetch(input.logoutEndpoint, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+    });
+
+  const withRetry = async (attempt: () => Promise<Response>): Promise<ServerSignOutOutcome> => {
+    for (let index = 0; ; index++) {
+      let error: AuthError;
+      let retryable: boolean;
+      let wait: number | undefined;
+      try {
+        const response = await attempt();
+        if (response.status >= 200 && response.status < 300) return { serverSession: 'ended' };
+        retryable = isTransientStatus(response.status);
+        wait = retryable ? retryAfterMsOf(response.headers.get('retry-after')) : undefined;
+        error = retryable
+          ? { code: 'NETWORK_ERROR', message: `sign_out_http_${response.status}` }
+          : { code: 'PROVIDER_ERROR', message: `sign_out_http_${response.status}` };
+      } catch (err) {
+        if (err instanceof SignOutAttemptError) {
+          error = err.authError;
+          retryable = err.retryable;
+        } else {
+          error = { code: 'NETWORK_ERROR', message: 'sign_out_network_failure' };
+          retryable = true;
+        }
+      }
+      const backoff = backoffMs[index];
+      if (!retryable || backoff === undefined) return { serverSession: 'not_confirmed', serverError: error };
+      await sleep(Math.min(wait ?? backoff, SIGN_OUT_MAX_RETRY_AFTER_MS));
+    }
+  };
+
+  const { kind, refreshToken, accessToken } = input;
+  const notConfirmed = (message: string): ServerSignOutOutcome => ({
+    serverSession: 'not_confirmed',
+    serverError: { code: 'INVALID_CONFIG', message },
+  });
+  if (input.unreadable === true && refreshToken === null && (kind === 'client' || accessToken === null)) {
+    return { serverSession: 'not_confirmed', serverError: { code: 'PROVIDER_ERROR', message: 'refresh_token_unreadable' } };
+  }
+  if (refreshToken === null && accessToken === null) return { serverSession: 'none' };
+  if (kind === 'client') {
+    if (refreshToken === null) return notConfirmed('sign_out_refresh_token_missing');
+    return withRetry(() => revokeOnce(refreshToken));
+  }
+  if (kind === 'first_party') {
+    if (accessToken === null) return notConfirmed('sign_out_access_token_missing');
+    return withRetry(() => logoutOnce(accessToken));
+  }
+  const revoked = refreshToken === null ? null : await endServerSession({ ...input, kind: 'client' });
+  const loggedOut = accessToken === null ? null : await endServerSession({ ...input, kind: 'first_party' });
+  if (revoked?.serverSession === 'ended' || loggedOut?.serverSession === 'ended') return { serverSession: 'ended' };
+  return loggedOut ?? revoked ?? { serverSession: 'none' };
+}
+
+/** 32 random bytes, base64url: the `state` of an RP-initiated logout. */
+export function generateLogoutState(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** The logout page URL (OpenID Connect RP-Initiated Logout 1.0 §2). */
+export function buildEndSessionUrl(
+  endSessionEndpoint: string,
+  params: { idToken: string; clientId: string; postLogoutRedirectUri: string; state: string },
+): string {
+  const url = new URL(endSessionEndpoint);
+  url.searchParams.set('id_token_hint', params.idToken);
+  url.searchParams.set('client_id', params.clientId);
+  url.searchParams.set('post_logout_redirect_uri', params.postLogoutRedirectUri);
+  url.searchParams.set('state', params.state);
+  return url.toString();
+}

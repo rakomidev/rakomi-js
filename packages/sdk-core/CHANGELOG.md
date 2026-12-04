@@ -1,3 +1,10 @@
+## 0.13.0 — 2026-12-04
+
+- Breaking: the unused `signin.mfa.title`, `signin.mfa.code`, `signin.mfa.submit` and `signin.mfa.unavailable` translation keys are removed (no component reads them; MFA of a browser sign-in is asked on the hosted login).
+- A refresh refused for its publishable key (`missing_api_key`, `invalid_api_key`, `api_key_disabled`, `api_key_expired`, `api_key_over_plan_limit`, …) is `INVALID_CONFIG`, not `REFRESH_FAILED` with `reason: 'revoked'`: the key is wrong, the session on the server is untouched, and the runtime keeps it. `INVALID_CONFIG` carries the optional `status` and `oauthError` of the response, and the machine action `RESTORE_FAILED` takes an optional `error`.
+- `refreshAccessToken` takes an optional `firstPartyApiKey`: the refresh then goes to the given `POST /v1/auth/refresh` endpoint with a JSON `{ refresh_token }` body and the key as `X-API-Key`, the refresh of a session bound to no OAuth client. A failure body's error is read from the RFC 6749 `error` or an RFC 9457 problem `code` (new export `refreshErrorCodeOf`).
+- `StorageKeyPurpose` has `'session_kind'`, for the kind of session a native SDK records at sign-in (issued to the OAuth client, or first-party), which decides how sign-out ends it on the server.
+
 ## 0.12.0 — 2026-12-04
 
 - `OAuthTokenResponse` has an optional `id_token` (returned when the authorization request asks for the `openid` scope), and `StorageKeyPurpose` has `'id_token'`, for the ID token a native SDK keeps as the `id_token_hint` of an RP-initiated logout.

@@ -93,7 +93,28 @@ export async function exchangeAuthCode(input: ExchangeAuthCodeInput): Promise<To
 }
 
 /**
- * RFC 6749 refresh-token grant. Used by both web and RN runtimes.
+ * The error code of a refresh failure body: the RFC 6749 §5.2 `error`, or the `code` of an
+ * RFC 9457 problem document (`POST /v1/auth/refresh`), lower-cased, without an `auth/` prefix —
+ * the same reading the Swift and Flutter SDKs apply (`refreshErrorCode`).
+ */
+export function refreshErrorCodeOf(body: unknown): string | undefined {
+  if (typeof body !== 'object' || body === null) return undefined;
+  const record = body as Record<string, unknown>;
+  const error = record['error'];
+  let raw: unknown = typeof error === 'string' ? error : record['code'];
+  if (typeof raw !== 'string' && typeof error === 'object' && error !== null) raw = (error as Record<string, unknown>)['code'];
+  if (typeof raw !== 'string') return undefined;
+  let code = raw.trim().toLowerCase();
+  if (code.startsWith('auth/')) code = code.slice('auth/'.length);
+  return code === '' ? undefined : code;
+}
+
+/**
+ * Refresh-token grant. Used by both web and RN runtimes. A session issued to an OAuth client
+ * refreshes at the token endpoint (RFC 6749 §6, `client_id` in the form body); a first-party session
+ * (`firstPartyApiKey` set) at `POST /v1/auth/refresh` (JSON `{ refresh_token }`, the publishable key
+ * as `X-API-Key`), which is the only endpoint that refreshes a session bound to no OAuth client —
+ * the token endpoint answers it `invalid_grant`. Same contract as the Swift and Flutter SDKs.
  * A definitive rejection (`invalid_grant`, a bare 401, …) is `REFRESH_FAILED` + `'revoked'` and
  * the runtime clears the session (server-side reuse-detection already invalidated the family per
  * OAuth 2.1). A 2xx whose body cannot be read (not JSON, or no `access_token` / `expires_in`) is
@@ -107,24 +128,33 @@ export async function refreshAccessToken(input: {
   refreshToken: string;
   clientId: string;
   /**
+   * A first-party session: `tokenEndpoint` is then `POST /v1/auth/refresh` and this publishable key
+   * travels as `X-API-Key`; `clientId` is not sent.
+   */
+  firstPartyApiKey?: string;
+  /**
  * Optional RFC 9449 DPoP proof attached as the `DPoP` request header
  * Present for a DPoP-bound session;
  * absent (Bearer) otherwise. Additive + web-safe.
  */
   dpopProof?: string;
 }): Promise<TokenExchangeResult> {
-  const body = new URLSearchParams({
-    grant_type: 'refresh_token',
-    refresh_token: input.refreshToken,
-    client_id: input.clientId,
-  });
+  const firstParty = input.firstPartyApiKey !== undefined;
+  const body = firstParty
+    ? JSON.stringify({ refresh_token: input.refreshToken })
+    : new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: input.refreshToken,
+        client_id: input.clientId,
+      });
   let response: Response;
   try {
     response = await input.http.fetch(input.tokenEndpoint, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Type': firstParty ? 'application/json' : 'application/x-www-form-urlencoded',
         Accept: 'application/json',
+        ...(firstParty ? { 'X-API-Key': input.firstPartyApiKey as string } : {}),
         ...(input.dpopProof ? { DPoP: input.dpopProof } : {}),
       },
       body,
@@ -135,7 +165,9 @@ export async function refreshAccessToken(input: {
   if (!response.ok) {
     let parsed: { error?: string; error_description?: string; request_id?: string } = {};
     try {
-      parsed = (await response.json()) as typeof parsed;
+      const raw = (await response.json()) as Record<string, unknown> | null;
+      const code = refreshErrorCodeOf(raw);
+      parsed = { ...(raw as typeof parsed), ...(code !== undefined ? { error: code } : {}) };
     } catch {
     }
     const wwwAuth = response.headers.get('WWW-Authenticate') ?? '';
