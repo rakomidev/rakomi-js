@@ -50,6 +50,7 @@ export interface CreateBareRnAdapterOptions {
   inAppBrowser: {
     isAvailable(): Promise<boolean>;
     openAuth(url: string, redirectUri: string, options?: { ephemeralWebSession?: boolean }): Promise<{ type: 'success' | 'cancel' | 'dismiss'; url?: string }>;
+    closeAuth(): void;
   };
   /** Required injection — `react-native-biometrics` instance. */
   biometrics: {
@@ -122,6 +123,9 @@ export function createBareRnAdapter(options: CreateBareRnAdapterOptions): Native
       return { type: 'dismiss' };
     },
     supportsHttpsCallback: async () => options.platform.OS !== 'ios' && options.platform.OS !== 'macos',
+    dismissAuthSession: async () => {
+      options.inAppBrowser.closeAuth();
+    },
     ephemeralSessionGuaranteed: async () => options.platform.OS === 'ios',
   };
 
