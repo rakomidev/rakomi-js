@@ -9,6 +9,7 @@
 declare module 'expo-crypto';
 declare module 'expo-secure-store';
 declare module 'expo-web-browser';
+declare module 'expo-web-browser/package.json';
 declare module 'expo-linking';
 declare module 'expo-local-authentication';
 declare module '@react-native-community/netinfo';
