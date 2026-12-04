@@ -39,6 +39,7 @@ import {
   getErrorMessage,
   type HttpClient,
   isSettledRefreshResult,
+  issuerDiscoveryUrls,
   type IssuerJwksUriResolver,
   type JwksCache,
   type JwksDocument,
@@ -88,15 +89,72 @@ const REFRESH_TOKEN_PREFIX = 'v1:';
 
 const REFRESH_BUFFER_SECONDS = 60;
 
+/**
+ * Delays between attempts at ending the server session at sign-out after a transient failure
+ * (offline, 429, 5xx): two retries, short enough that a sign-out button does not hang. Same as the
+ * Swift and Flutter SDKs.
+ */
+const SIGN_OUT_BACKOFF_MS: readonly number[] = [500, 2000];
+
+/** Upper bound on a server-supplied `Retry-After` honoured during sign-out. */
+const SIGN_OUT_MAX_RETRY_AFTER_MS = 5000;
+
+/** The endpoints of the issuer's discovery document sign-out uses. */
+export interface IssuerMetadata {
+  revocationEndpoint?: string;
+  endSessionEndpoint?: string;
+}
+
+/** The server side of a sign-out. */
+export type ServerSignOutOutcome =
+  | { serverSession: 'ended' }
+  | { serverSession: 'not_confirmed'; serverError: AuthError }
+  | { serverSession: 'none' };
+
+/** What `TokenRuntime.signOut` hands the caller that ends the browser login. */
+export type RuntimeSignOutOutcome = ServerSignOutOutcome & { idToken: string | null };
+
+function isHttpsOrLocalhost(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  try {
+    const url = new URL(raw);
+    if (url.protocol === 'https:') return url.hostname !== '';
+    return url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
+  } catch {
+    return false;
+  }
+}
+
+function isTransientStatus(status: number): boolean {
+  return status >= 500 || status === 429 || status === 408;
+}
+
+/** `Retry-After` delta-seconds in ms (an HTTP-date or nothing yields `undefined`). */
+function retryAfterMsOf(header: string | null): number | undefined {
+  if (header === null) return undefined;
+  const value = header.trim();
+  if (value.length === 0 || value.length > 9) return undefined;
+  for (const ch of value) if (ch < '0' || ch > '9') return undefined;
+  return Number(value) * 1000;
+}
+
+class SignOutAttemptError extends Error {
+  constructor(readonly authError: AuthError, readonly retryable: boolean) {
+    super(getErrorMessage(authError));
+  }
+}
+
 export interface TokenRuntimeOptions {
   clientId: string;
   tenantId: string;
   tokenEndpoint: string;
   /**
-   * RFC 7009 revocation endpoint used at sign-out. Default: `tokenEndpoint` with `/oauth/token`
-   * replaced by `/oauth/revoke`, else `<baseUrl>/oauth/revoke`.
+   * RFC 7009 revocation endpoint used at sign-out. Default: the `revocation_endpoint` of the
+   * expected issuer's discovery document; never a guessed URL.
    */
   revocationEndpoint?: string;
+  /** Delays between sign-out attempts after a transient failure. Default 500 ms, 2 s. */
+  signOutBackoffMs?: readonly number[];
   /**
    * JWKS endpoint for offline access-token verification. Default: the `jwks_uri` named in the
    * expected issuer's discovery document, so only that issuer's keys are ever trusted.
@@ -151,8 +209,10 @@ export class TokenRuntime {
   private readonly clientId: string;
   private readonly tenantId: string;
   private readonly tokenEndpoint: string;
-  private readonly revocationEndpoint: string | undefined;
+  private readonly explicitRevocationEndpoint: string | undefined;
   private readonly logoutEndpoint: string | undefined;
+  private readonly signOutBackoffMs: readonly number[];
+  private issuerMetadataCached: IssuerMetadata | null = null;
   private readonly storage: KeyValueStore;
   private readonly http: HttpClient;
   private readonly crypto: TokenRuntimeOptions['crypto'];
@@ -216,10 +276,8 @@ export class TokenRuntime {
     this.explicitJwksUri = options.jwksUri;
     this.deploymentBaseUrl = options.baseUrl ?? originOf(options.tokenEndpoint);
     const apiBase = this.deploymentBaseUrl?.replace(/\/$/, '');
-    this.revocationEndpoint = options.revocationEndpoint
-      ?? (options.tokenEndpoint.endsWith('/oauth/token')
-        ? `${options.tokenEndpoint.slice(0, -'/oauth/token'.length)}/oauth/revoke`
-        : apiBase === undefined ? undefined : `${apiBase}/oauth/revoke`);
+    this.explicitRevocationEndpoint = options.revocationEndpoint;
+    this.signOutBackoffMs = options.signOutBackoffMs ?? SIGN_OUT_BACKOFF_MS;
     this.logoutEndpoint = apiBase === undefined ? undefined : `${apiBase}/v1/auth/logout`;
     this.jwksUriResolver = createIssuerJwksUriResolver({
       fetchDiscoveryDocument: async (url) => {
@@ -321,6 +379,13 @@ export class TokenRuntime {
       return false;
     }
 
+    const idToken = source === 'sign_in' && typeof response.id_token === 'string' && response.id_token !== ''
+      ? response.id_token
+      : null;
+    if (idToken !== null && !(await this.verifyIdToken(idToken, user.id))) {
+      return this.rejectIssuedTokens(response, source, epoch, 'id_token_verify_failed');
+    }
+
     const sessionEpoch = source === 'sign_in' ? ++this.sessionEpoch : epoch;
 
     if (response.refresh_token) {
@@ -349,6 +414,15 @@ export class TokenRuntime {
     if (sessionEpoch !== this.sessionEpoch) {
       await this.endIssuedTokens(response);
       return false;
+    }
+
+    if (source === 'sign_in') {
+      try {
+        const key = await this.resolveIdTokenKey();
+        if (idToken === null) await this.storage.removeItem(key);
+        else await this.storage.setItem(key, idToken, { keychainAccessible: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY' });
+      } catch {
+      }
     }
 
     const clampedExpiresIn = Math.max(10, Math.min(86400, Math.floor(response.expires_in)));
@@ -427,14 +501,17 @@ export class TokenRuntime {
    * epoch, so nothing can present the token between the stop and the revocation. The token read is
    * the stored one (the one this runtime holds when a biometric-gated read would prompt), so a
    * session left stored in an error state or before restore finished is ended too. The server calls
-   * are best effort and use the values captured before:
-   * the RFC 7009 revocation (`client_id` in the body) ends a session issued to the OAuth client; the
-   * logout with the access token held in memory ends a first-party session. A first-party session
-   * without an access token in memory, or with a DPoP-bound one, is cleared locally only.
+   * use the values captured before: the RFC 7009 revocation at the issuer's discovered
+   * `revocation_endpoint` (`client_id` in the body) ends the session of the refresh token; without
+   * a refresh token, the logout with the access token held in memory ends a first-party session. A
+   * transport failure, a 429 or a 5xx is retried twice (a `Retry-After` up to five seconds is
+   * honoured); the outcome says whether the server confirmed the end. A session with no refresh
+   * token and no usable access token in memory (or a DPoP-bound one) is not ended on the server.
+   * The stored ID token, if any, is returned for an RP-initiated logout and deleted.
    *
    * A refresh in flight stores and reports nothing (see `sessionEpoch`) and ends the tokens it got.
    */
-  async signOut(): Promise<void> {
+  async signOut(): Promise<RuntimeSignOutOutcome> {
     const accessToken = this.dpopSession?.isBound === true ? null : this.accessToken;
     const held = this.heldRefreshToken;
     const readStored = !(this.biometricEnabled && held !== null);
@@ -464,7 +541,24 @@ export class TokenRuntime {
       refreshToken = await taken;
     } catch {
     }
-    await this.endServerSession(refreshToken ?? held, accessToken);
+    const idToken = await this.takeIdToken();
+    const server = await this.endServerSession(refreshToken ?? held, accessToken);
+    return { ...server, idToken };
+  }
+
+  /**
+   * The issuer's `end_session_endpoint` (OpenID Connect RP-Initiated Logout 1.0), or the reason it
+   * is not available: `discovery_unavailable` or `end_session_endpoint_missing`.
+   */
+  async resolveEndSessionEndpoint(): Promise<{ ok: true; endpoint: string } | { ok: false; reason: string }> {
+    let metadata: IssuerMetadata;
+    try {
+      metadata = await this.issuerMetadata();
+    } catch {
+      return { ok: false, reason: 'discovery_unavailable' };
+    }
+    if (metadata.endSessionEndpoint === undefined) return { ok: false, reason: 'end_session_endpoint_missing' };
+    return { ok: true, endpoint: metadata.endSessionEndpoint };
   }
 
   /**
@@ -476,6 +570,7 @@ export class TokenRuntime {
       await this.withRefreshSlot((key) => this.storage.removeItem(key));
     } catch {
     }
+    await this.takeIdToken();
     if (error) {
       this.dispatch({ type: 'REFRESH_REVOKED', error });
     } else {
@@ -539,6 +634,45 @@ export class TokenRuntime {
     this.refreshInFlight = null;
   }
 
+  private idTokenKeyResolved: string | null = null;
+
+  private async resolveIdTokenKey(): Promise<string> {
+    if (this.idTokenKeyResolved) return this.idTokenKeyResolved;
+    this.idTokenKeyResolved = await deriveTenantStorageKey(this.crypto, this.tenantId, 'id_token');
+    return this.idTokenKeyResolved;
+  }
+
+  /** Read and delete the stored ID token. */
+  private async takeIdToken(): Promise<string | null> {
+    try {
+      const key = await this.resolveIdTokenKey();
+      const value = await this.storage.getItem(key);
+      await this.storage.removeItem(key);
+      return value !== null && value !== '' ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** OpenID Connect Core §3.1.3.7: signed by the expected issuer, `aud` = this client, `sub` = the user. */
+  private async verifyIdToken(idToken: string, userId: string): Promise<boolean> {
+    if (this.expectedIssuer === '') return false;
+    try {
+      const cache = await this.getOrCreateJwksCache();
+      const result = await cache.withKeyRotationRetry((keySet) =>
+        jwtVerify(idToken, keySet, {
+          issuer: this.expectedIssuer,
+          audience: this.clientId,
+          algorithms: [...ALLOWED_SIGNING_ALGORITHMS],
+          requiredClaims: ['exp', 'sub'],
+        }),
+      );
+      return result.payload.sub === userId;
+    } catch {
+      return false;
+    }
+  }
+
   private async resolveStorageKey(): Promise<string> {
     if (this.storageKeyResolved) return this.storageKeyResolved;
     this.storageKeyResolved = await deriveTenantStorageKey(this.crypto, this.tenantId, 'refresh_token');
@@ -553,31 +687,137 @@ export class TokenRuntime {
   }
 
   /**
-   * End a session on the server, best effort: revoke the refresh token (RFC 7009, `client_id` in the
-   * body, the same client the refresh grant authenticates as), then log out with the access token
-   * (`POST /v1/auth/logout`, which ends a first-party session). Failures are swallowed: the local
-   * session is already gone, and the answer reveals nothing the app can act on.
+   * End a session on the server: revoke the refresh token (RFC 7009 at the issuer's
+   * `revocation_endpoint`, `client_id` in the body, the same client the refresh grant authenticates
+   * as); without a refresh token, log out with the access token (`POST /v1/auth/logout`, which ends a
+   * first-party session). With both, the logout follows the revocation once, best effort. Transient
+   * failures are retried; the outcome says whether the server confirmed the end.
    */
-  private async endServerSession(refreshToken: string | null, accessToken: string | null): Promise<void> {
-    if (refreshToken !== null && this.revocationEndpoint !== undefined) {
-      try {
-        await this.http.fetch(this.revocationEndpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
-          body: new URLSearchParams({ token: refreshToken, token_type_hint: 'refresh_token', client_id: this.clientId }),
-        });
-      } catch {
-      }
+  private async endServerSession(refreshToken: string | null, accessToken: string | null): Promise<ServerSignOutOutcome> {
+    if (refreshToken !== null) {
+      const outcome = await this.withSignOutRetry(() => this.revokeOnce(refreshToken));
+      if (accessToken !== null) await this.logoutOnce(accessToken).catch(() => undefined);
+      return outcome;
     }
     if (accessToken !== null && this.logoutEndpoint !== undefined) {
+      return this.withSignOutRetry(() => this.logoutOnce(accessToken));
+    }
+    return { serverSession: 'none' };
+  }
+
+  private async revokeOnce(refreshToken: string): Promise<Response> {
+    let endpoint = this.explicitRevocationEndpoint;
+    if (endpoint === undefined) {
+      let metadata: IssuerMetadata;
       try {
-        await this.http.fetch(this.logoutEndpoint, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
-        });
-      } catch {
+        metadata = await this.issuerMetadata();
+      } catch (err) {
+        if (err instanceof SignOutAttemptError) throw err;
+        throw new SignOutAttemptError({ code: 'NETWORK_ERROR', message: 'discovery_unavailable' }, true);
+      }
+      endpoint = metadata.revocationEndpoint;
+      if (endpoint === undefined) {
+        throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'revocation_endpoint_missing' }, false);
       }
     }
+    return this.http.fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      body: new URLSearchParams({ token: refreshToken, token_type_hint: 'refresh_token', client_id: this.clientId }),
+    });
+  }
+
+  private async logoutOnce(accessToken: string): Promise<Response> {
+    if (this.logoutEndpoint === undefined) {
+      throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'logout_endpoint_missing' }, false);
+    }
+    return this.http.fetch(this.logoutEndpoint, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+    });
+  }
+
+  /**
+   * Run `attempt` until the server answers 2xx, retrying a transport failure, a 429 or a 5xx after
+   * `signOutBackoffMs` (or the server's `Retry-After`, capped at five seconds).
+   */
+  private async withSignOutRetry(attempt: () => Promise<Response>): Promise<ServerSignOutOutcome> {
+    for (let index = 0; ; index++) {
+      let error: AuthError;
+      let retryable: boolean;
+      let wait: number | undefined;
+      try {
+        const response = await attempt();
+        if (response.status >= 200 && response.status < 300) return { serverSession: 'ended' };
+        retryable = isTransientStatus(response.status);
+        wait = retryable ? retryAfterMsOf(response.headers.get('retry-after')) : undefined;
+        error = retryable
+          ? { code: 'NETWORK_ERROR', message: `sign_out_http_${response.status}` }
+          : { code: 'PROVIDER_ERROR', message: `sign_out_http_${response.status}` };
+      } catch (err) {
+        if (err instanceof SignOutAttemptError) {
+          error = err.authError;
+          retryable = err.retryable;
+        } else {
+          error = { code: 'NETWORK_ERROR', message: 'sign_out_network_failure' };
+          retryable = true;
+        }
+      }
+      const backoff = this.signOutBackoffMs[index];
+      if (!retryable || backoff === undefined) return { serverSession: 'not_confirmed', serverError: error };
+      const delay = Math.min(wait ?? backoff, SIGN_OUT_MAX_RETRY_AFTER_MS);
+      await new Promise<void>((resolve) => {
+        this.setTimeoutFn(resolve, delay);
+      });
+    }
+  }
+
+  /**
+   * The expected issuer's discovery document, tried in the RFC 8414 then OpenID Connect form. Its
+   * `issuer` must equal the expected one; the revocation and end-session endpoints it names must be
+   * https (plain http only on localhost), or the document is refused whole.
+   */
+  private async issuerMetadata(): Promise<IssuerMetadata> {
+    if (this.issuerMetadataCached) return this.issuerMetadataCached;
+    if (this.expectedIssuer === '') {
+      throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'issuer_missing' }, false);
+    }
+    let lastError: unknown = null;
+    for (const url of issuerDiscoveryUrls(this.expectedIssuer, discoveryOriginFor(this.expectedIssuer, this.deploymentBaseUrl))) {
+      let response: Response;
+      try {
+        response = await this.http.fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
+      } catch (err) {
+        lastError = err;
+        continue;
+      }
+      if (response.status === 404) continue;
+      if (!response.ok) {
+        lastError = new SignOutAttemptError({ code: 'NETWORK_ERROR', message: 'discovery_unavailable' }, true);
+        continue;
+      }
+      const doc = ((await response.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+      const issuer = doc.issuer;
+      if (typeof issuer !== 'string' || issuer.replace(/\/$/, '') !== this.expectedIssuer.replace(/\/$/, '')) {
+        throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'discovery_untrusted' }, false);
+      }
+      const metadata: IssuerMetadata = {};
+      for (const [name, field] of [['revocation_endpoint', 'revocationEndpoint'], ['end_session_endpoint', 'endSessionEndpoint']] as const) {
+        const value = doc[name];
+        if (value === undefined || value === null) continue;
+        if (!isHttpsOrLocalhost(value)) {
+          throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'discovery_untrusted' }, false);
+        }
+        metadata[field] = value as string;
+      }
+      this.issuerMetadataCached = metadata;
+      return metadata;
+    }
+    if (lastError instanceof SignOutAttemptError) throw lastError;
+    throw new SignOutAttemptError(
+      { code: lastError === null ? 'INVALID_CONFIG' : 'NETWORK_ERROR', message: 'discovery_unavailable' },
+      lastError !== null,
+    );
   }
 
   /**

@@ -71,6 +71,12 @@ export interface CreateBareRnAdapterOptions {
     fetch(): Promise<{ isConnected: boolean | null }>;
     addEventListener(handler: (state: { isConnected: boolean | null }) => void): () => void;
   };
+  /**
+   * Required injection — `react-native` `Platform`. `react-native-inappbrowser-reborn` hands
+   * ASWebAuthenticationSession only the redirect URI's scheme, so a claimed `https` redirect is
+   * refused on iOS and macOS (`supportsHttpsCallback`); Android App Links are unaffected.
+   */
+  platform: { OS: string; Version: string | number };
   /** Tenant-scoped Keychain service prefix. Default `'rakomi'`. */
   keychainServicePrefix?: string;
 }
@@ -115,6 +121,8 @@ export function createBareRnAdapter(options: CreateBareRnAdapterOptions): Native
       if (result.type === 'cancel') return { type: 'cancel' };
       return { type: 'dismiss' };
     },
+    supportsHttpsCallback: async () => options.platform.OS !== 'ios' && options.platform.OS !== 'macos',
+    ephemeralSessionGuaranteed: async () => options.platform.OS === 'ios',
   };
 
   const deepLink: DeepLinkProvider = {

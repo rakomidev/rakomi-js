@@ -1,3 +1,7 @@
+## 0.12.0 — 2026-12-04
+
+- `OAuthTokenResponse` has an optional `id_token` (returned when the authorization request asks for the `openid` scope), and `StorageKeyPurpose` has `'id_token'`, for the ID token a native SDK keeps as the `id_token_hint` of an RP-initiated logout.
+
 ## 0.11.1 — 2026-12-03
 
 - Security: a redirect URI the authorization server would refuse to register now fails where the app passes it, with the reason, instead of as an error page in the browser. The rules are the server's registration rules: `https`; `http` only on a loopback host (`127.0.0.1`, `[::1]`, `localhost`); a private-use scheme in reverse-DNS form (RFC 8252 §7.1, e.g. `com.example.app:/callback`), never a bare scheme such as `myapp://`, which another app on the device can claim, nor one in an operating-system or browser vendor's namespace (`microsoft.windows.camera:`, `com.apple.…`, `ms-…`, `x-apple…`; case-insensitive); no fragment and no `*`.

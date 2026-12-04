@@ -18,6 +18,8 @@ interface RnPrimitives {
   Pressable: Primitive;
   /** `Linking.openURL(url)` — opens a document link outside the app. */
   Linking: Primitive;
+  /** `Platform.OS` / `Platform.Version` — the https-callback capability of the system browser. */
+  Platform: Primitive;
 }
 
 let cached: RnPrimitives | null = null;

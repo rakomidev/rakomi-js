@@ -3,18 +3,18 @@ const LOOPBACK_REDIRECT_HOSTS: readonly string[] = ['127.0.0.1', '[::1]', 'local
 
 const PRIVATE_USE_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*$/;
 
-const PRIVATE_USE_SCHEME_DENYLIST: ReadonlySet<string> = new Set([
+export const PRIVATE_USE_SCHEME_DENYLIST: ReadonlySet<string> = new Set([
   'javascript', 'data', 'file', 'blob', 'about', 'vbscript', 'intent', 'filesystem',
   'chrome', 'ms-appx', 'ms-appx-web',
 ]);
 
-const PLATFORM_SCHEME_NAMESPACES: readonly string[] = [
+export const PLATFORM_SCHEME_NAMESPACES: readonly string[] = [
   'apple', 'com.apple',
   'microsoft', 'com.microsoft', 'windows', 'com.windows',
   'google', 'com.google', 'android', 'com.android', 'chrome', 'org.chromium',
   'mozilla', 'org.mozilla',
 ];
-const PLATFORM_SCHEME_LABEL_PREFIXES: readonly string[] = ['ms-', 'x-apple', 'android-'];
+export const PLATFORM_SCHEME_LABEL_PREFIXES: readonly string[] = ['ms-', 'x-apple', 'android-'];
 
 /** True iff `scheme` (compared lower-case, RFC 3986 §3.1) sits in a platform vendor's namespace. */
 function isPlatformReservedScheme(scheme: string): boolean {

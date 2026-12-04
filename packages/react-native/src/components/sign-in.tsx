@@ -92,9 +92,12 @@ export function SignIn(props: SignInProps): ReactNode {
       clientId: ctx.publishableKey,
       redirectUri: ctx.redirectUri,
       provider,
+      scope: props.scope ?? 'openid profile email',
+      preferEphemeralSession: ctx.browserPreferEphemeralSession,
       ...(ctx.dpopSession ? { dpopSession: ctx.dpopSession } : {}),
     });
     if (outcome.ok) {
+      await ctx.submitOAuthTokens(outcome.tokens, await ctx.beginAuthFlow());
       ctx.events.push({ type: 'signed_in', severity: 'info' });
       setStep({ kind: 'success' });
     } else {
