@@ -3,7 +3,7 @@
  *
  * system browser ONLY (`expo-web-browser.openAuthSessionAsync`).
  * PKCE S256 mandatory. State 32 bytes, single-use, 60s TTL, constant-time compare.
- * Confused-deputy guard: redirect URI scheme/host re-checked client-side after callback ingest.
+ * Confused-deputy guard: the callback must be the redirect URI sent (scheme, authority and path).
  *
  * No `WebView` (codebase guard the project lint guards enforces).
  */
@@ -20,7 +20,9 @@ import {
 } from '@rakomi/sdk-core';
 
 import type { DpopSession } from '../internal/dpop-session.js';
+import { isHttpsRedirect } from '../native/https-callback.js';
 import type { NativeAuthAdapter } from '../native/types.js';
+import { nativeRedirectUriError, redirectMatches } from './native-redirect.js';
 
 export interface StartSocialSignInInput {
   adapter: NativeAuthAdapter;
@@ -46,7 +48,10 @@ export interface StartSocialSignInInput {
 }
 
 export type SocialSignInOutcome =
-  | { ok: true; tokens: { access_token: string; refresh_token?: string; expires_in: number; token_type: string } }
+  | {
+      ok: true;
+      tokens: { access_token: string; refresh_token?: string; id_token?: string; expires_in: number; token_type: string };
+    }
   | { ok: false; error: AuthError };
 
 const PKCE_STORAGE_KEY = 'rakomi.oauth.pkce.in-flight';
@@ -61,11 +66,28 @@ const PKCE_STORAGE_KEY = 'rakomi.oauth.pkce.in-flight';
 export async function startSocialSignIn(input: StartSocialSignInInput): Promise<SocialSignInOutcome> {
   const { adapter, http } = input;
 
+  const nativeError = nativeRedirectUriError(input.redirectUri);
+  if (nativeError !== undefined) {
+    return {
+      ok: false,
+      error: { code: 'INVALID_CONFIG', message: `redirectUri "${input.redirectUri}" cannot return to a native app: ${nativeError}` },
+    };
+  }
   const redirectUriError = redirectUriShapeError(input.redirectUri);
   if (redirectUriError !== undefined) {
     return {
       ok: false,
       error: { code: 'INVALID_CONFIG', message: `redirectUri "${input.redirectUri}" cannot be registered on an OAuth client: ${redirectUriError}` },
+    };
+  }
+
+  if (isHttpsRedirect(input.redirectUri) && !(await adapter.browser.supportsHttpsCallback())) {
+    return {
+      ok: false,
+      error: {
+        code: 'INVALID_CONFIG',
+        message: 'redirect_uri_https_unsupported_os: this OS cannot return a claimed https redirect to the app (iOS 17.4+ and macOS 14.4+ can); use a private-use scheme redirectUri here',
+      },
     };
   }
 
@@ -175,6 +197,7 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
     tokens: {
       access_token: exchange.tokens.access_token,
       refresh_token: exchange.tokens.refresh_token,
+      ...(typeof exchange.tokens.id_token === 'string' ? { id_token: exchange.tokens.id_token } : {}),
       expires_in: exchange.tokens.expires_in,
       token_type: exchange.tokens.token_type,
     },
@@ -182,21 +205,19 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
 }
 
 /**
- * Parse a callback URL and validate it has the expected redirect-URI scheme + host
+ * Parse a callback URL and validate it is the redirect URI the flow sent: scheme, authority and path
  * (confused-deputy guard).
  */
 function parseCallback(callbackUrl: string, expectedRedirectUri: string):
   | { ok: true; code: string; state: string }
   | { ok: false; error: AuthError } {
-  const expected = matchSchemeAndHost(expectedRedirectUri);
-  const actual = matchSchemeAndHost(callbackUrl);
-  if (!expected || !actual || expected.scheme !== actual.scheme || expected.host !== actual.host) {
+  if (!redirectMatches(callbackUrl, expectedRedirectUri)) {
     return {
       ok: false,
       error: {
         code: 'OAUTH_CALLBACK_ERROR',
         oauthError: 'oauth_redirect_mismatch',
-        description: 'Callback redirect URI scheme/host changed mid-flow (confused-deputy guard)',
+        description: 'Callback is not the redirect URI the flow sent (scheme, host or path differ; confused-deputy guard)',
       },
     };
   }
@@ -224,10 +245,4 @@ function parseCallback(callbackUrl: string, expectedRedirectUri: string):
     };
   }
   return { ok: true, code, state };
-}
-
-function matchSchemeAndHost(url: string): { scheme: string; host: string } | null {
-  const m = url.match(/^([a-z][a-z0-9+.-]*):(?:\/\/([^/?#]*))?/i);
-  if (!m) return null;
-  return { scheme: m[1]!.toLowerCase(), host: (m[2] ?? '').toLowerCase() };
 }

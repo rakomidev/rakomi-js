@@ -214,6 +214,8 @@ export interface OAuthTokenResponse {
   token_type: string;
   expires_in: number;
   refresh_token?: string;
+  /** OpenID Connect ID token, returned when the authorization request asked for the `openid` scope. */
+  id_token?: string;
   scope?: string;
 }
 

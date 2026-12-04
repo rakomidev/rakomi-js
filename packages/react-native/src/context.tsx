@@ -45,6 +45,7 @@ import {
   EventLog,
   INITIAL_SNAPSHOT,
   isSignedIn as projectionIsSignedIn,
+  redirectUriShapeError,
   reduce,
 } from '@rakomi/sdk-core';
 
@@ -54,6 +55,8 @@ import { createRnHttpClient } from './internal/http-client.js';
 import { TokenRuntime } from './internal/token-runtime.js';
 import { createDefaultExpoAdapter } from './native/expo-adapter.js';
 import type { NativeAuthAdapter, TokenCache } from './native/types.js';
+import { endBrowserLogin, type SignOutOptions, type SignOutResult } from './oauth/end-session.js';
+import { nativeRedirectUriError } from './oauth/native-redirect.js';
 
 export interface RakomiProviderProps {
   /** Tenant publishable key — used to derive base URL + tenant ID. */
@@ -68,7 +71,13 @@ export interface RakomiProviderProps {
    * absolute `https` URL (`http` only on localhost).
    */
   issuer: string;
-  /** Custom URL scheme for OAuth callback (RFC 8252). Reverse-DNS recommended. */
+  /**
+   * OAuth callback URI (RFC 8252). Recommended: a claimed `https` URI (§7.2, e.g.
+   * `https://app.example.com/oauth/callback`) served as a Universal Link (iOS 17.4+) and an Android
+   * App Link — the app proves it owns the domain, so the server may reuse the user's stored consent
+   * instead of showing the consent screen at every sign-in. Otherwise a reverse-DNS private-use
+   * scheme (§7.1, e.g. `com.example.app:/callback`), for which the consent screen shows every time.
+   */
   redirectUri: string;
   /** Override the default Expo adapter. Bare-RN consumers MUST supply this. */
   nativeAdapter?: NativeAuthAdapter;
@@ -80,8 +89,26 @@ export interface RakomiProviderProps {
   biometricStrict?: boolean;
   /** Localized prompt for biometric reads. */
   biometricPrompt?: string;
-  /** iOS ephemeral session toggle. Default true. */
+  /**
+   * Run the sign-in browser as an ephemeral session (`ASWebAuthenticationSession`
+   * `prefersEphemeralWebBrowserSession` on iOS). Default true: no cookies shared with Safari and no
+   * iOS "wants to use … to sign in" prompt; the hosted login does not remember the user between
+   * sign-ins. Applied to every browser sign-in `<SignIn>` starts.
+   *
+   * With `false` the browser keeps the hosted login's cookie, so `signOut()` also opens the
+   * issuer's `end_session_endpoint` (RP-initiated logout) and returns to `postLogoutRedirectUri`.
+   * On Android the browser tab shares the browser's cookies whatever this says, so `signOut()`
+   * ends the browser login there in both modes.
+   */
   browserPreferEphemeralSession?: boolean;
+  /**
+   * Where the hosted logout page returns the browser after `signOut()` ends the browser login (only
+   * with `browserPreferEphemeralSession: false`). Must be registered on the OAuth client as a
+   * post-logout redirect URI; same rules as `redirectUri`. Default: `redirectUri`.
+   */
+  postLogoutRedirectUri?: string;
+  /** How long `signOut()` waits for the logout page to return to the app. Default 30 000 ms. */
+  endSessionTimeoutMs?: number;
   /** JWKS TTL ceiling (≤7 days). Default 24h. */
   offlineMaxAgeSeconds?: number;
   /** opt-out of automatic deep-link handling. */
@@ -103,6 +130,8 @@ interface RakomiContextValue {
   publishableKey: string;
   baseUrl: string;
   redirectUri: string;
+  /** `RakomiProviderProps.browserPreferEphemeralSession`, default true. */
+  browserPreferEphemeralSession: boolean;
   adapter: NativeAuthAdapter;
   http: HttpClient;
   /**
@@ -120,8 +149,11 @@ interface RakomiContextValue {
   locale: Locale;
   translate: ReturnType<typeof createTranslator>;
   dispatch: (action: MachineAction) => void;
-  /** Sign-out: clears the device first, then revokes the refresh token and logs out (best effort). */
-  signOut: () => Promise<void>;
+  /**
+   * Sign-out: clears the device first, then ends the session on the server (retried) and, with a
+   * persistent browser, the hosted login; the result says which ends were confirmed.
+   */
+  signOut: (options?: SignOutOptions) => Promise<SignOutResult>;
   /** `useAuth().getToken` delegates here — reads in-memory access token, refreshes if stale. */
   getToken: () => Promise<TokenResult>;
   /**
@@ -171,8 +203,17 @@ function assertIssuer(issuer: unknown): string {
   return (issuer as string).trim();
 }
 
+function assertPostLogoutRedirectUri(uri: string | undefined): void {
+  if (uri === undefined) return;
+  const reason = nativeRedirectUriError(uri) ?? redirectUriShapeError(uri);
+  if (reason !== undefined) {
+    throw new Error(`[Rakomi] postLogoutRedirectUri "${uri}" cannot be used: ${reason}`);
+  }
+}
+
 export function RakomiProvider(props: RakomiProviderProps): ReactNode {
   const issuer = assertIssuer(props.issuer);
+  assertPostLogoutRedirectUri(props.postLogoutRedirectUri);
   const adapter = useMemo<NativeAuthAdapter>(() => {
     const built = props.nativeAdapter ?? createDefaultExpoAdapter({ tokenCache: props.tokenCache });
     return Object.freeze(built);
@@ -323,12 +364,38 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
     return () => sub.remove();
   }, [adapter, events, props.deepLinkAutoHandle]);
 
+  const ephemeral = props.browserPreferEphemeralSession ?? true;
+  const postLogoutRedirectUri = props.postLogoutRedirectUri ?? props.redirectUri;
+  const endSessionTimeoutMs = props.endSessionTimeoutMs ?? 30_000;
   const signOut = useMemo(
-    () => async () => {
+    () => async (options?: SignOutOptions): Promise<SignOutResult> => {
       events.push({ type: 'signed_out', severity: 'info' });
-      await runtime.signOut();
+      const outcome = await runtime.signOut();
+      const server: Pick<SignOutResult, 'serverSession' | 'serverError'> =
+        outcome.serverSession === 'not_confirmed'
+          ? { serverSession: 'not_confirmed', serverError: outcome.serverError }
+          : { serverSession: outcome.serverSession };
+      if (options?.endBrowserSession === false) return { ...server, browserSession: 'not_requested' };
+      if (outcome.serverSession === 'none') return { ...server, browserSession: 'not_needed' };
+      if (ephemeral && (await adapter.browser.ephemeralSessionGuaranteed?.()) === true) {
+        return { ...server, browserSession: 'not_needed' };
+      }
+      if (outcome.idToken === null) return { ...server, browserSession: 'not_ended', browserReason: 'id_token_missing' };
+      const endpoint = await runtime.resolveEndSessionEndpoint();
+      if (!endpoint.ok) return { ...server, browserSession: 'not_ended', browserReason: endpoint.reason };
+      const reason = await endBrowserLogin({
+        adapter,
+        endSessionEndpoint: endpoint.endpoint,
+        idToken: outcome.idToken,
+        clientId: props.publishableKey,
+        postLogoutRedirectUri,
+        timeoutMs: endSessionTimeoutMs,
+      });
+      return reason === undefined
+        ? { ...server, browserSession: 'ended' }
+        : { ...server, browserSession: 'not_ended', browserReason: reason };
     },
-    [events, runtime],
+    [events, runtime, adapter, ephemeral, postLogoutRedirectUri, endSessionTimeoutMs, props.publishableKey],
   );
 
   const getToken = useMemo(() => () => runtime.getToken(), [runtime]);
@@ -352,6 +419,7 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
       publishableKey: props.publishableKey,
       baseUrl: props.baseUrl ?? '',
       redirectUri: props.redirectUri,
+      browserPreferEphemeralSession: props.browserPreferEphemeralSession ?? true,
       adapter,
       http,
       authorizationEndpointCache,
@@ -370,7 +438,7 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
       beginAuthFlow,
       dpopSession,
     }),
-    [adapter, http, authorizationEndpointCache, snapshot, events, props.publishableKey, props.baseUrl, props.redirectUri, props.locale, translate, signOut, getToken, submitOAuthTokens, beginAuthFlow, dpopSession, passkeyCeremonyLock],
+    [adapter, http, authorizationEndpointCache, snapshot, events, props.publishableKey, props.baseUrl, props.redirectUri, props.browserPreferEphemeralSession, props.locale, translate, signOut, getToken, submitOAuthTokens, beginAuthFlow, dpopSession, passkeyCeremonyLock],
   );
 
   return <RakomiContext.Provider value={value}>{props.children}</RakomiContext.Provider>;

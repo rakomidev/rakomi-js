@@ -62,14 +62,14 @@
     },
     {
       "name": "@rakomi/react-native",
-      "version": "0.11.1",
+      "version": "0.12.0",
       "tagPrefix": "react-native",
       "emittedSymbols": [],
-      "fileCount": 33
+      "fileCount": 36
     },
     {
       "name": "@rakomi/sdk-core",
-      "version": "0.11.1",
+      "version": "0.12.0",
       "tagPrefix": "sdk-core",
       "emittedSymbols": [
         "GA_LOCALES",
@@ -305,7 +305,7 @@
     },
     {
       "path": "packages/react-native/src/components/sign-in.tsx",
-      "sha256": "sha256:6754fba35126684704f983eef920e0c66442adc7055fa2758d2d39b595998fc9"
+      "sha256": "sha256:b9bbe1c273b5f3e05f4edd651470815a2f18d2e9097114c96b22fd52123f6cdd"
     },
     {
       "path": "packages/react-native/src/components/sign-up.tsx",
@@ -321,7 +321,7 @@
     },
     {
       "path": "packages/react-native/src/context.tsx",
-      "sha256": "sha256:60dda3c484a86ae07988fffdad6147acbe62c1abaac1eca23f3a9bfe88dbe22d"
+      "sha256": "sha256:7eb4709ddf0c2442869ef72a0fe864780515298e8ca163a6cb1e3ad37df8ec3c"
     },
     {
       "path": "packages/react-native/src/hooks/index.ts",
@@ -333,7 +333,7 @@
     },
     {
       "path": "packages/react-native/src/hooks/use-auth.ts",
-      "sha256": "sha256:316cd2e9ad381f84ecbc94c1474c1e22b531169231ea13770dfd35a688ed3fef"
+      "sha256": "sha256:7311b41ac9fbcf320a7e566e5cf10adbe41443fa9ecb4eaa8679827871d6016c"
     },
     {
       "path": "packages/react-native/src/hooks/use-passkeys.ts",
@@ -353,7 +353,7 @@
     },
     {
       "path": "packages/react-native/src/index.ts",
-      "sha256": "sha256:961934afaee00aebd8ae5929302e888e8c14672da1adae65fc62c00ca976d78c"
+      "sha256": "sha256:e345c2a2e101a426e2216dc0427a65a318fc507e16dd9966f1e78665d2ac2fdc"
     },
     {
       "path": "packages/react-native/src/internal/canonical-url.ts",
@@ -381,7 +381,7 @@
     },
     {
       "path": "packages/react-native/src/internal/rn-primitives.ts",
-      "sha256": "sha256:0f0a2ac6640b80fb9cb2684fdcd06fdbd4a4cf4def50f34d051f3b451a73ecf6"
+      "sha256": "sha256:abd76c91ed24b7e33e505523ab1775bbcf457a6e36201ab9a25572a7eb60805c"
     },
     {
       "path": "packages/react-native/src/internal/signup-binding-memory.ts",
@@ -389,7 +389,7 @@
     },
     {
       "path": "packages/react-native/src/internal/token-runtime.ts",
-      "sha256": "sha256:abd7f9ab88208ddf07f8506260f10c941ffc1b4010b4da307203f7f17884c2b7"
+      "sha256": "sha256:f12f31de884c8281a8f1dc61f534bba20504064a8b95b161be033b507648cff5"
     },
     {
       "path": "packages/react-native/src/internal/webhook-verify.ts",
@@ -397,7 +397,7 @@
     },
     {
       "path": "packages/react-native/src/native/bare-rn-example.ts",
-      "sha256": "sha256:5b995601e6e1efa607f4cf628f06379f3681a9a01147fd5a624eb61bb32c4363"
+      "sha256": "sha256:047aaa98ebf0f5ee825fa5c80f7e2420f272a555837a7b40e9bc4817ccd2f5a6"
     },
     {
       "path": "packages/react-native/src/native/dpop-prover.ts",
@@ -405,11 +405,15 @@
     },
     {
       "path": "packages/react-native/src/native/expo-adapter.ts",
-      "sha256": "sha256:b2115c9108a2465948035cc14066d6d01f672481670d41d7291d1b725605e76b"
+      "sha256": "sha256:eaf39626bf003c4f881806cf542f24ae4c436306b939ae1a42185038a2314c1a"
     },
     {
       "path": "packages/react-native/src/native/expo-modules.d.ts",
-      "sha256": "sha256:6c89c772ef4f2af9eefb787cbc7a23a47d8002ff1e44c06502e5efeadc41bc60"
+      "sha256": "sha256:d5de01c241494df15c1712170a45529eb71347f2ed1c3487cf0f44c9b8a94047"
+    },
+    {
+      "path": "packages/react-native/src/native/https-callback.ts",
+      "sha256": "sha256:4164f1dd7121f032ec2a3a1335999698a23e82ea7d43ec11a1f7d440283a4845"
     },
     {
       "path": "packages/react-native/src/native/index.ts",
@@ -425,11 +429,19 @@
     },
     {
       "path": "packages/react-native/src/native/types.ts",
-      "sha256": "sha256:3afaaafb48ddd288c53cb6156a317a237a3efc3e4b656eea39471d27646986f2"
+      "sha256": "sha256:3729431b21f66aee8d276325cebd9fb80f3c8cb087e70a4fba34197cc576c061"
+    },
+    {
+      "path": "packages/react-native/src/oauth/end-session.ts",
+      "sha256": "sha256:ade4515955b7a4c096f8fe941f51a3f3b091b1322899c47a856c8f277a9676a8"
+    },
+    {
+      "path": "packages/react-native/src/oauth/native-redirect.ts",
+      "sha256": "sha256:100543688022b9d1042d0f5d5ced78cb8d8c57abfee3b2fe3b6795ad0da028be"
     },
     {
       "path": "packages/react-native/src/oauth/social-auth.ts",
-      "sha256": "sha256:9d2c848afa0fdfc5d8b37193a52e2e99f7525c8e92da0789ff2e4d29b51cfeb1"
+      "sha256": "sha256:25bf65fc987da9e17e78fff6c115e40b837c784190173dc61a16d9473221c80f"
     },
     {
       "path": "packages/react/src/_inlined-symbols.ts",
@@ -833,7 +845,7 @@
     },
     {
       "path": "packages/sdk-core/src/_inlined-symbols.ts",
-      "sha256": "sha256:b9ba09b58ac4a08bfd37b8eda1ffc3e7519cbdbfdd7d5f1e0b683fe80da638fd"
+      "sha256": "sha256:239d8150b496acaaae885939acf4e574a1ad7c4a194670baefaace80e0cb4284"
     },
     {
       "path": "packages/sdk-core/src/auth-config-parser.ts",
@@ -969,7 +981,7 @@
     },
     {
       "path": "packages/sdk-core/src/storage-keys.ts",
-      "sha256": "sha256:2d98ed1da76eadba31fae811a9f655c24f3a2c35f59a0d22227fc9c04559d44a"
+      "sha256": "sha256:b3ddd070a473057fd22e3daa1ac801fa24b602598ba300400259209be8885baa"
     },
     {
       "path": "packages/sdk-core/src/types/adapters.ts",
@@ -981,7 +993,7 @@
     },
     {
       "path": "packages/sdk-core/src/types/auth.ts",
-      "sha256": "sha256:b9dfee27e33b03a024be0892b9e1c938c09588de1d8a98e30f27ca9e99ba10bd"
+      "sha256": "sha256:67b991680a91845dcb3dcfd4c40e0c9e366c4563dc49a09523cd41e7744a087a"
     },
     {
       "path": "packages/sdk-core/src/utils.ts",
@@ -1073,7 +1085,7 @@
     },
     {
       "path": "packages/sdk/src/internal/redirect-uri.ts",
-      "sha256": "sha256:7a5acc82a4ac67c0747571906a750cb45e289d74ffe3083746354d39a123a1bf"
+      "sha256": "sha256:6d38e4e364f32a5af861917b566575c4aa5ca61c501717f76d8cb76fc3a5471e"
     },
     {
       "path": "packages/sdk/src/internal/refresh-retry-once.ts",

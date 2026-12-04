@@ -17,6 +17,8 @@
 
 import type { CryptoProvider, KeyValueStore } from '@rakomi/sdk-core';
 
+import { loadRnPrimitives } from '../internal/rn-primitives.js';
+import { expoWebBrowserSupportsHttpsCallback, httpsCallbackSupported, isHttpsRedirect } from './https-callback.js';
 import type {
   AppLifecycle,
   BiometricGate,
@@ -193,6 +195,7 @@ function createExpoBrowser(): SystemBrowser {
       const m = await load();
       const result = await m.openAuthSessionAsync(authUrl, redirectUri, {
         preferEphemeralSession: options?.preferEphemeralSession ?? true,
+        preferUniversalLinks: isHttpsRedirect(redirectUri),
       });
       if (result.type === 'success' && result.url) {
         return { type: 'success', url: result.url };
@@ -201,6 +204,26 @@ function createExpoBrowser(): SystemBrowser {
       if (result.type === 'dismiss') return { type: 'dismiss' };
       if (result.type === 'locked') return { type: 'locked' };
       return { type: 'cancel' };
+    },
+    supportsHttpsCallback: async () => {
+      let platform: { OS?: string; Version?: string | number } | undefined;
+      try {
+        platform = loadRnPrimitives().Platform as typeof platform;
+      } catch {
+        platform = undefined;
+      }
+      if (!httpsCallbackSupported(platform?.OS, platform?.Version)) return false;
+      if (platform?.OS !== 'ios' && platform?.OS !== 'macos') return true;
+      const pkg = (await import('expo-web-browser/package.json').catch(() => null)) as any;
+      return expoWebBrowserSupportsHttpsCallback(pkg?.version ?? pkg?.default?.version);
+    },
+    ephemeralSessionGuaranteed: async () => {
+      try {
+        const os = (loadRnPrimitives().Platform as { OS?: string } | undefined)?.OS;
+        return os === 'ios' || os === 'macos';
+      } catch {
+        return false;
+      }
     },
   };
 }
@@ -380,7 +403,7 @@ interface ExpoWebBrowserModule {
   openAuthSessionAsync(
     url: string,
     redirectUrl: string,
-    options?: { preferEphemeralSession?: boolean },
+    options?: { preferEphemeralSession?: boolean; preferUniversalLinks?: boolean },
   ): Promise<{ type: 'success' | 'cancel' | 'dismiss' | 'locked' | 'opened'; url?: string }>;
 }
 
