@@ -27,6 +27,7 @@ import {
 } from 'react';
 
 import type {
+  AuthError,
   AuthEvent,
   AuthMachineState,
   AuthorizationEndpointCache,
@@ -52,7 +53,7 @@ import {
 import { type CeremonyLock, createCeremonyLock } from './internal/ceremony-lock.js';
 import { createDpopSession, type DpopSession } from './internal/dpop-session.js';
 import { createRnHttpClient } from './internal/http-client.js';
-import { TokenRuntime } from './internal/token-runtime.js';
+import { type SignInSubmitResult, TokenRuntime } from './internal/token-runtime.js';
 import { createDefaultExpoAdapter } from './native/expo-adapter.js';
 import type { NativeAuthAdapter, TokenCache } from './native/types.js';
 import { endBrowserLogin, type SignOutOptions, type SignOutResult } from './oauth/end-session.js';
@@ -129,6 +130,8 @@ export interface RakomiProviderProps {
 interface RakomiContextValue {
   publishableKey: string;
   baseUrl: string;
+  /** `RakomiProviderProps.issuer`, trimmed. */
+  issuer: string;
   redirectUri: string;
   /** `RakomiProviderProps.browserPreferEphemeralSession`, default true. */
   browserPreferEphemeralSession: boolean;
@@ -163,12 +166,19 @@ interface RakomiContextValue {
   beginAuthFlow: () => Promise<string>;
   /**
  * Submit OAuth tokens after `startSocialSignIn` (or password / magic-link / email-OTP) completes.
- * Persists refresh token, decodes user/session, dispatches `SIGN_IN_SUCCESS`.
+ * Persists refresh token, decodes user/session, dispatches `SIGN_IN_SUCCESS`. Resolves `{ ok: false }`
+ * when nothing was stored (the tokens were refused, e.g. an ID token that fails verification): the
+ * sign-in failed and must not be reported as a success. `browserSignIn`: the tokens come from a
+ * browser sign-in (`startSocialSignIn`), whose hosted login sign-out also ends.
  *
  * requires a `nonce` previously issued by `beginAuthFlow`. Without it,
  * the runtime dispatches `SIGN_IN_FAILED` with `CSRF_MISMATCH` and the tokens are NOT persisted.
  */
-  submitOAuthTokens: (tokens: OAuthTokenResponse, nonce: string) => Promise<void>;
+  submitOAuthTokens: (
+    tokens: OAuthTokenResponse,
+    nonce: string,
+    options?: { browserSignIn?: boolean },
+  ) => Promise<SignInSubmitResult>;
   /**
  * Session-scoped DPoP binding handle,
  * auto-constructed when the adapter exposes a `dpopProver`. Pass it to
@@ -376,7 +386,7 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
           ? { serverSession: 'not_confirmed', serverError: outcome.serverError }
           : { serverSession: outcome.serverSession };
       if (options?.endBrowserSession === false) return { ...server, browserSession: 'not_requested' };
-      if (outcome.serverSession === 'none') return { ...server, browserSession: 'not_needed' };
+      if (outcome.serverSession === 'none' || !outcome.browserSignIn) return { ...server, browserSession: 'not_needed' };
       if (ephemeral && (await adapter.browser.ephemeralSessionGuaranteed?.()) === true) {
         return { ...server, browserSession: 'not_needed' };
       }
@@ -401,13 +411,14 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
   const getToken = useMemo(() => () => runtime.getToken(), [runtime]);
 
   const submitOAuthTokens = useMemo(
-    () => async (tokens: OAuthTokenResponse, nonce: string) => {
+    () => async (tokens: OAuthTokenResponse, nonce: string, options?: { browserSignIn?: boolean }): Promise<SignInSubmitResult> => {
       if (!runtime.validateSubmitNonce(nonce)) {
-        events.push({ type: 'sign_in_failed', severity: 'security', error: { code: 'CSRF_MISMATCH', message: 'Submit nonce missing or expired' } });
-        dispatch({ type: 'SIGN_IN_FAILED', error: { code: 'CSRF_MISMATCH', message: 'Submit nonce missing or expired' } });
-        return;
+        const error: AuthError = { code: 'CSRF_MISMATCH', message: 'Submit nonce missing or expired' };
+        events.push({ type: 'sign_in_failed', severity: 'security', error });
+        dispatch({ type: 'SIGN_IN_FAILED', error });
+        return { ok: false, error };
       }
-      await runtime.setTokens(tokens, 'sign_in');
+      return runtime.submitSignIn(tokens, options);
     },
     [runtime, events],
   );
@@ -418,6 +429,7 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
     () => ({
       publishableKey: props.publishableKey,
       baseUrl: props.baseUrl ?? '',
+      issuer,
       redirectUri: props.redirectUri,
       browserPreferEphemeralSession: props.browserPreferEphemeralSession ?? true,
       adapter,
@@ -438,7 +450,7 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
       beginAuthFlow,
       dpopSession,
     }),
-    [adapter, http, authorizationEndpointCache, snapshot, events, props.publishableKey, props.baseUrl, props.redirectUri, props.browserPreferEphemeralSession, props.locale, translate, signOut, getToken, submitOAuthTokens, beginAuthFlow, dpopSession, passkeyCeremonyLock],
+    [adapter, http, authorizationEndpointCache, snapshot, events, props.publishableKey, props.baseUrl, issuer, props.redirectUri, props.browserPreferEphemeralSession, props.locale, translate, signOut, getToken, submitOAuthTokens, beginAuthFlow, dpopSession, passkeyCeremonyLock],
   );
 
   return <RakomiContext.Provider value={value}>{props.children}</RakomiContext.Provider>;

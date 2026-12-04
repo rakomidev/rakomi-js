@@ -217,6 +217,10 @@ function createExpoBrowser(): SystemBrowser {
       const pkg = (await import('expo-web-browser/package.json').catch(() => null)) as any;
       return expoWebBrowserSupportsHttpsCallback(pkg?.version ?? pkg?.default?.version);
     },
+    dismissAuthSession: async () => {
+      const m = await load();
+      m.dismissAuthSession();
+    },
     ephemeralSessionGuaranteed: async () => {
       try {
         const os = (loadRnPrimitives().Platform as { OS?: string } | undefined)?.OS;
@@ -405,6 +409,7 @@ interface ExpoWebBrowserModule {
     redirectUrl: string,
     options?: { preferEphemeralSession?: boolean; preferUniversalLinks?: boolean },
   ): Promise<{ type: 'success' | 'cancel' | 'dismiss' | 'locked' | 'opened'; url?: string }>;
+  dismissAuthSession(): void;
 }
 
 interface ExpoLinkingModule {

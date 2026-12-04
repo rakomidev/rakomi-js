@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const FORBIDDEN_BARE_IMPORTS = ["@rakomi/shared","zod","libphonenumber-js"]
-const REQUIRED_EXTERNALS = {"@rakomi/sdk-core":["jose"],"@rakomi/react":["@rakomi/sdk-core","react","@simplewebauthn/browser"],"@rakomi/react-native":["@rakomi/sdk-core","jose","react","react-native"]}
+const REQUIRED_EXTERNALS = {"@rakomi/sdk-core":["jose"],"@rakomi/react":["@rakomi/sdk-core","jose","react","@simplewebauthn/browser"],"@rakomi/react-native":["@rakomi/sdk-core","jose","react","react-native"]}
 import { extractBundledModules } from './lib/sdk-bundle-common.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')

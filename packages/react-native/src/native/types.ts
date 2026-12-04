@@ -62,6 +62,13 @@ export interface SystemBrowser {
    * persistent browser session. Absent counts as `false` (the safe side).
    */
   ephemeralSessionGuaranteed?(): Promise<boolean>;
+
+  /**
+   * Close an auth session `openAuthSession` opened and has not returned from. `signOut()` calls it
+   * when the logout page has not returned to the app within `endSessionTimeoutMs`, so no browser is
+   * left open over the app. Absent: the browser stays open until the user closes it.
+   */
+  dismissAuthSession?(): Promise<void>;
 }
 
 export interface DeepLinkSubscription {

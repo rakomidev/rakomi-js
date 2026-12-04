@@ -27,7 +27,7 @@ export interface MachineSnapshot {
 export type MachineAction =
   | { type: 'INIT' }
   | { type: 'RESTORE_SUCCESS'; user: UserResource; session: SessionResource }
-  | { type: 'RESTORE_FAILED' }
+  | { type: 'RESTORE_FAILED'; error?: AuthError }
   | { type: 'SIGN_IN_START' }
   | { type: 'SIGN_IN_SUCCESS'; user: UserResource; session: SessionResource }
   | { type: 'MFA_REQUIRED'; challengeToken: string; expiresIn: number; requiredAcr?: string }
@@ -55,7 +55,7 @@ export function reduce(snapshot: MachineSnapshot, action: MachineAction): Machin
     case 'RESTORE_SUCCESS':
       return { state: 'authenticated', user: action.user, session: action.session, error: null };
     case 'RESTORE_FAILED':
-      return { state: 'idle', user: null, session: null, error: null };
+      return { state: 'idle', user: null, session: null, error: action.error ?? null };
     case 'SIGN_IN_START':
       return { ...snapshot, state: 'authenticating', error: null };
     case 'SIGN_IN_SUCCESS':

@@ -14,6 +14,9 @@
  * - BroadcastChannel: signals only (never token values)
  * - User ID continuity check: mismatch on refresh → session_mismatch + clear
  * - GDPR Art. 17: clear() erases ALL state including event log
+ * - A refresh that outlives its session (signed out or cleared while it ran) stores nothing; the
+ *   tokens it got are handed to `onDiscardedTokens` to be ended on the server, and a sign-out
+ *   waits for that end (`beginSignOut`)
  */
 
 import { getErrorMessage, refreshRetryDelayMs } from '@rakomi/sdk-core';
@@ -21,10 +24,32 @@ import { getErrorMessage, refreshRetryDelayMs } from '@rakomi/sdk-core';
 import type { EventLog } from './event-log.js';
 import { decodeJwtPayload, decodeSession,decodeUser } from './jwt-decode.js';
 import { sdkFetch } from './lib/fetch-client.js';
+import type { ServerSignOutOutcome, SessionKind } from './oauth/sign-out.js';
 import { refreshToken as doRefreshToken } from './oauth/token.js';
 import type { TokenStorage } from './storage.js';
 import type { TabSync } from './tab-sync.js';
-import type { AuthError, AuthState, HasParams, InitialAuthState, OAuthTokenResponse, SignInOptions, SignInResult, SwitchOrgResult, TokenResult, UserResource } from './types.js';
+import type { AuthError, AuthState, HasParams, InitialAuthState, OAuthTokenResponse, SignInOptions, SignInResult, SignOutOptions, SignOutResult, SwitchOrgResult, TokenResult, UserResource } from './types.js';
+
+/** What sign-out reads before the local session is erased. */
+export interface SignOutMaterial {
+  refreshToken: string | null;
+  accessToken: string | null;
+  /** The verified ID token of a hosted-login sign-in, if one was kept. */
+  idToken: string | null;
+  /** The session came from the hosted login (a browser login the issuer may remember). */
+  browserLogin: boolean;
+  /** The refresh token could not be read (storage threw): whether a session is stored is unknown. */
+  unreadable: boolean;
+  /**
+   * How the session ends on the server, recorded at sign-in: `client` (hosted login, issued to the
+   * OAuth client: revoked), `first_party` (any other sign-in: logged out), `null` (none recorded).
+   */
+  kind: SessionKind | null;
+}
+
+function sessionKindOf(raw: string | null): SessionKind | null {
+  return raw === 'client' || raw === 'first_party' ? raw : null;
+}
 
 /**
  * Create a `has()` authorization check bound to a user's RBAC claims.
@@ -100,6 +125,18 @@ export class TokenManager {
 
   private readonly refreshKey: string;
   private readonly stateKey: string;
+  private readonly idTokenKey: string;
+  private readonly sessionKindKey: string;
+
+  private sessionEpoch = 0;
+  private signOutsInProgress = 0;
+  private lateRefreshEnd: { epoch: number; outcome: ServerSignOutOutcome } | null = null;
+
+  /**
+   * Ends, on the server, tokens the server issued that this manager will not keep (set by the
+   * provider), and says how that went.
+   */
+  onDiscardedTokens: ((tokens: OAuthTokenResponse, kind: SessionKind | null) => Promise<ServerSignOutOutcome>) | null = null;
 
   private accessToken: string | null = null;
   private expiresAt: number | null = null;
@@ -129,7 +166,7 @@ export class TokenManager {
   private readonly _serverSnapshot: AuthState;
 
   private readonly _signInDelegate: (options?: SignInOptions) => Promise<SignInResult>;
-  private readonly _signOutDelegate: () => Promise<void>;
+  private readonly _signOutDelegate: (options?: SignOutOptions) => Promise<SignOutResult>;
   private readonly _getTokenDelegate: () => Promise<TokenResult>;
   private readonly _switchOrgDelegate: (orgId: string | null) => Promise<SwitchOrgResult>;
 
@@ -156,9 +193,11 @@ export class TokenManager {
 
     this.refreshKey = `rakomi:${this.clientId}:refresh_token`;
     this.stateKey = `rakomi:${this.clientId}:oauth_state`;
+    this.idTokenKey = `rakomi:${this.clientId}:id_token`;
+    this.sessionKindKey = `rakomi:${this.clientId}:session_kind`;
 
     this._signInDelegate = (options?: SignInOptions) => this.signIn(options);
-    this._signOutDelegate = () => this.signOut();
+    this._signOutDelegate = (options?: SignOutOptions) => this.signOut(options);
     this._getTokenDelegate = () => this.getToken();
     this._switchOrgDelegate = (orgId: string | null) => this.switchOrganization(orgId);
 
@@ -252,7 +291,8 @@ export class TokenManager {
    * Access token: in-memory only. Refresh token: persisted in storage.
    * Broadcasts TOKEN_REFRESHED signal to other tabs (signal only, no token value).
    */
-  async setTokens(response: OAuthTokenResponse): Promise<void> {
+  async setTokens(response: OAuthTokenResponse): Promise<boolean> {
+    const epoch = this.sessionEpoch;
     const prevUserId = this.accessToken ? decodeUser(this.accessToken)?.id ?? null : null;
     const newUserId = decodeUser(response.access_token)?.id ?? null;
 
@@ -263,7 +303,7 @@ export class TokenManager {
         metadata: { reason: 'user_id_changed_on_token_set' },
       });
       await this.clear();
-      return;
+      return false;
     }
 
     const clampedExpiresIn = Math.max(10, Math.min(86400, Math.floor(response.expires_in)));
@@ -286,6 +326,12 @@ export class TokenManager {
     if (response.refresh_token) {
       await this.storage.setItem(this.refreshKey, 'v1:' + response.refresh_token);
     }
+    if (epoch !== this.sessionEpoch) {
+      if (response.refresh_token && (await this.storage.getItem(this.refreshKey)) === 'v1:' + response.refresh_token) {
+        await this.storage.removeItem(this.refreshKey);
+      }
+      return false;
+    }
 
     this.tabSync.broadcast({ type: 'TOKEN_REFRESHED' });
 
@@ -295,6 +341,7 @@ export class TokenManager {
     this.scheduleExpiryWarning(this.expiresAt, this.maxLifetimeExpiresAtMs);
 
     this.eventLog.push({ type: 'token_received', severity: 'info' });
+    return true;
   }
 
   /**
@@ -305,13 +352,18 @@ export class TokenManager {
   async setPersistence(newStorage: TokenStorage): Promise<void> {
     if (newStorage === this.storage) return;
 
-    const existing = await this.storage.getItem(this.refreshKey);
     const oldStorage = this.storage;
+    const entries: Array<[string, string | null]> = [];
+    for (const key of [this.refreshKey, this.idTokenKey, this.sessionKindKey]) {
+      entries.push([key, await oldStorage.getItem(key)]);
+    }
     this.storage = newStorage;
 
-    if (existing) {
-      await newStorage.setItem(this.refreshKey, existing);
-      await oldStorage.removeItem(this.refreshKey);
+    for (const [key, value] of entries) {
+      if (value) {
+        await newStorage.setItem(key, value);
+        await oldStorage.removeItem(key);
+      }
     }
   }
 
@@ -407,6 +459,7 @@ export class TokenManager {
   private async clearInternal(error: AuthError | null, broadcast: boolean): Promise<void> {
     const wasSignedOut = this.accessToken === null && this.cachedSnapshot.isSignedIn !== true;
 
+    this.sessionEpoch++;
     this.accessToken = null;
     this.expiresAt = null;
     this.refreshPromise = null;
@@ -427,6 +480,8 @@ export class TokenManager {
     this.maxLifetimeExpiresAtMs = undefined;
 
     await this.storage.removeItem(this.refreshKey);
+    await this.storage.removeItem(this.idTokenKey);
+    await this.storage.removeItem(this.sessionKindKey);
 
     if (typeof window !== 'undefined') {
       try {
@@ -543,12 +598,110 @@ export class TokenManager {
   };
 
   /**
-   * Sign out — clears local state and broadcasts to other tabs.
-   * Best-effort /oauth/revoke is handled by context.tsx.
+   * Sign out — clears local state and broadcasts to other tabs. Overridden by RakomiProvider, which
+   * also ends the session on the server and the hosted login.
    */
-  signOut = (): Promise<void> => {
-    return this.clear();
+  signOut: (options?: SignOutOptions) => Promise<SignOutResult> = async (): Promise<SignOutResult> => {
+    await this.clear();
+    return { serverSession: 'none', browserSession: 'not_needed' };
   };
+
+  /**
+   * Record how the session just set was signed in: `browserLogin` for the hosted login (with its
+   * verified ID token, or null), `null` for any other sign-in. A new sign-in replaces both.
+   */
+  async recordSignIn(browserLogin: { idToken: string | null } | null): Promise<void> {
+    await this.storage.removeItem(this.idTokenKey);
+    await this.storage.setItem(this.sessionKindKey, browserLogin === null ? 'first_party' : 'client');
+    if (browserLogin !== null && browserLogin.idToken !== null) await this.storage.setItem(this.idTokenKey, browserLogin.idToken);
+  }
+
+  /**
+   * Store a sign-in's session: the kind of session (and the hosted login's verified ID token) with its
+   * tokens. A new sign-in replaces the session, so a refresh of the previous one still in flight
+   * stores nothing (the epoch moves first). The kind is written before the refresh token, so a
+   * refresh never finds the new token without its kind; if the token is not stored (a sign-out ran
+   * meanwhile, a user mismatch) the kind and ID token are removed again and `false` is returned —
+   * the caller reports the sign-in as failed. Resolves `true` when the session was published.
+   */
+  async storeSignIn(response: OAuthTokenResponse, browserLogin: { idToken: string | null } | null): Promise<boolean> {
+    this.sessionEpoch++;
+    const epoch = this.sessionEpoch;
+    this.refreshPromise = null;
+    const undo = async (): Promise<false> => {
+      await this.storage.removeItem(this.sessionKindKey);
+      await this.storage.removeItem(this.idTokenKey);
+      return false;
+    };
+    this.signOutsInProgress++;
+    try {
+      await this.recordSignIn(browserLogin);
+      if (epoch !== this.sessionEpoch) return await undo();
+      if (!(await this.setTokens(response))) return epoch === this.sessionEpoch ? false : await undo();
+      return true;
+    } finally {
+      this.signOutsInProgress--;
+    }
+  }
+
+  /** The cross-tab refresh lock, held by a sign-out while it reads and erases the session. */
+  async acquireCrossTabLock(): Promise<{ release: () => void }> {
+    const { release } = await this.tabSync.acquireRefreshLock();
+    return { release };
+  }
+
+  /**
+   * Start a sign-out, before anything is read: the session epoch moves (a refresh in flight stores
+   * nothing) and no refresh starts until `end()`. `settle()` waits for the refresh that was in flight
+   * and returns how ending the tokens it got went (`null`: there were none), so the sign-out's
+   * outcome covers the session the server may have rotated to.
+   */
+  beginSignOut(): { settle: () => Promise<ServerSignOutOutcome | null>; end: () => void } {
+    const endedEpoch = this.sessionEpoch;
+    this.sessionEpoch++;
+    this.signOutsInProgress++;
+    const inFlight = this.refreshPromise;
+    let ended = false;
+    return {
+      settle: async () => {
+        if (inFlight === null) return null;
+        await inFlight.catch(() => false);
+        const late = this.lateRefreshEnd;
+        if (late === null || late.epoch !== endedEpoch) return null;
+        this.lateRefreshEnd = null;
+        return late.outcome;
+      },
+      end: () => {
+        if (ended) return;
+        ended = true;
+        this.signOutsInProgress--;
+      },
+    };
+  }
+
+  /** The values sign-out ends on the server, read before `clear()` erases them. */
+  async readSignOutMaterial(): Promise<SignOutMaterial> {
+    const accessToken = this.accessToken;
+    let unreadable = false;
+    const read = async (key: string): Promise<string | null> => {
+      try {
+        const value = await this.storage.getItem(key);
+        return value !== null && value !== '' ? value : null;
+      } catch {
+        if (key === this.refreshKey) unreadable = true;
+        return null;
+      }
+    };
+    const raw = await read(this.refreshKey);
+    const refreshToken = raw?.startsWith('v1:') && raw.length > 3 ? raw.slice(3) : null;
+    return {
+      refreshToken,
+      accessToken,
+      unreadable,
+      idToken: await read(this.idTokenKey),
+      ...((kind) => ({ kind, browserLogin: kind === 'client' }))(sessionKindOf(await read(this.sessionKindKey))),
+    };
+  }
 
   /**
    * Get a valid access token wrapped in TokenResult (DPoP-ready — RFC 9449).
@@ -609,15 +762,17 @@ export class TokenManager {
     if (this.refreshPromise) {
       return this.refreshPromise;
     }
+    if (this.signOutsInProgress > 0) return false;
 
-    this.refreshPromise = this.doRefresh().finally(() => {
-      this.refreshPromise = null;
+    const inFlight: Promise<boolean> = this.doRefresh().finally(() => {
+      if (this.refreshPromise === inFlight) this.refreshPromise = null;
     });
-
-    return this.refreshPromise;
+    this.refreshPromise = inFlight;
+    return inFlight;
   }
 
   private async doRefresh(): Promise<boolean> {
+    const epoch = this.sessionEpoch;
     const raw = await this.storage.getItem(this.refreshKey);
     if (!raw) {
       if (this.cachedSnapshot.isLoaded === false || this.cachedSnapshot.isSignedIn === true) {
@@ -651,16 +806,34 @@ export class TokenManager {
       return false;
     }
     const storedRefresh = raw2.slice(3);
+    const kind = sessionKindOf(await this.storage.getItem(this.sessionKindKey));
+    if (epoch !== this.sessionEpoch) {
+      release();
+      return false;
+    }
+    if (kind === null) {
+      release();
+      this.eventLog.push({ type: 'refresh_failed', severity: 'warning', metadata: { reason: 'session_kind_unknown' } });
+      await this.clear({ code: 'REFRESH_FAILED', reason: 'revoked', message: 'session_kind_unknown' });
+      return false;
+    }
 
     try {
       const result = await doRefreshToken({
         baseUrl: this.baseUrl,
         clientId: this.clientId,
         refreshToken: storedRefresh,
+        firstParty: kind === 'first_party',
       });
 
       release();
       const duration = Date.now() - startTime;
+
+      if (epoch !== this.sessionEpoch) {
+        this.eventLog.push({ type: 'refresh_failed', severity: 'warning', duration, metadata: { reason: 'session_ended_during_refresh' } });
+        await this.discardRefreshed(epoch, result, kind);
+        return false;
+      }
 
       if (!result.ok) {
         this.eventLog.push({ type: 'refresh_failed', severity: 'warning', duration, error: result.error });
@@ -670,14 +843,23 @@ export class TokenManager {
           return false;
         }
 
+        if (result.error.code === 'INVALID_CONFIG') {
+          return this.holdForConfigError(result.error);
+        }
+
         return this.scheduleRetry(result.error);
       }
 
+      if (!(await this.setTokens(result.data))) {
+        if (epoch !== this.sessionEpoch) {
+          this.eventLog.push({ type: 'refresh_failed', severity: 'warning', duration, metadata: { reason: 'session_ended_during_refresh' } });
+          await this.discardRefreshed(epoch, result, kind);
+        }
+        return false;
+      }
       this.eventLog.push({ type: 'refresh_succeeded', severity: 'info', duration });
       this.refreshAttempts = 0;
       this.lastRefreshError = null;
-
-      await this.setTokens(result.data);
       return true;
     } catch (err) {
       release();
@@ -691,6 +873,30 @@ export class TokenManager {
   }
 
   /**
+   * The answer of a refresh whose session ended while it ran: tokens it got are ended (by the
+   * session's kind) and an answer whose outcome is unknown (the server may have rotated the token
+   * to one never read here) is not confirmed; either is kept for the sign-out that ended the epoch.
+   */
+  private async discardRefreshed(
+    epoch: number,
+    result: Awaited<ReturnType<typeof doRefreshToken>>,
+    kind: SessionKind | null,
+  ): Promise<void> {
+    let outcome: ServerSignOutOutcome | null = null;
+    if (result.ok) {
+      outcome = this.onDiscardedTokens
+        ? await this.onDiscardedTokens(result.data, kind).catch((): ServerSignOutOutcome => ({
+            serverSession: 'not_confirmed',
+            serverError: { code: 'NETWORK_ERROR', message: 'sign_out_network_failure' },
+          }))
+        : null;
+    } else if (result.outcomeUnknown === true) {
+      outcome = { serverSession: 'not_confirmed', serverError: result.error };
+    }
+    if (outcome !== null) this.lateRefreshEnd = { epoch, outcome };
+  }
+
+  /**
    * Determine if an error is an auth error (definitively revoked/expired).
    * Auth errors: ZERO retry — token cannot be recovered.
    * Network errors: retry 3x.
@@ -699,6 +905,18 @@ export class TokenManager {
     if (error.code === 'REFRESH_FAILED') {
       return error.reason === 'expired' || error.reason === 'revoked';
     }
+    return false;
+  }
+
+  /** A refresh refused for the app's configuration: the session is kept, the error surfaced, no retry scheduled. */
+  private holdForConfigError(error: AuthError): boolean {
+    if (this.retryTimerId !== null) {
+      clearTimeout(this.retryTimerId);
+      this.retryTimerId = null;
+    }
+    this.refreshAttempts = 0;
+    this.lastRefreshError = error;
+    this.surfaceRefreshError(error);
     return false;
   }
 
@@ -949,7 +1167,7 @@ export class TokenManager {
           severity: 'info',
           metadata: { reason: 'inactivity_timeout' },
         });
-        void this.signOut();
+        void this.signOut({ endBrowserSession: false });
       }
     }, 60_000);
   }

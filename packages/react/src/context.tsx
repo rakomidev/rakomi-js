@@ -12,7 +12,9 @@
  * - OAuth state validated BEFORE code exchange (CSRF protection)
  * - Code exchange is deduplicated via useRef StrictMode guard
  * - URL cleaned via replaceState BEFORE exchange (prevents replay on refresh)
- * - signOut: optimistic clear first, then best-effort /oauth/revoke
+ * - signOut: local clear first, then the server end by the session's kind (RFC 7009 revocation at the
+ *   issuer's discovered revocation_endpoint for a hosted-login session, /v1/auth/logout for a
+ *   first-party one, both retried) and the hosted login (RP-initiated logout, state checked on return)
  * - credentials: 'omit' on all fetch calls
  */
 
@@ -24,7 +26,7 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 
-import { createAuthorizationEndpointCache, redirectUriShapeError } from '@rakomi/sdk-core';
+import { createAuthorizationEndpointCache, decodeUser, redirectUriShapeError } from '@rakomi/sdk-core';
 
 import { AppearanceContext } from './appearance.js';
 import { EventLog } from './event-log.js';
@@ -35,7 +37,20 @@ import { AuthConfigManager } from './oauth/auth-config.js';
 import { buildAuthorizeUrl } from './oauth/authorize.js';
 import { directSignIn } from './oauth/direct-auth.js';
 import { parseOAuthCallbackError } from './oauth/errors.js';
+import { createIdTokenVerifier, type IdTokenVerifier } from './oauth/id-token.js';
 import { generatePKCE } from './oauth/pkce.js';
+import {
+  buildEndSessionUrl,
+  createIssuerMetadataSource,
+  endServerSession,
+  generateLogoutState,
+  type IssuerMetadataSource,
+  type ServerSignOutOutcome,
+  type SessionKind,
+  SignOutAttemptError,
+  type SignOutOptions,
+  type SignOutResult,
+} from './oauth/sign-out.js';
 import { generateState } from './oauth/state.js';
 import { exchangeCode } from './oauth/token.js';
 import { resolveStorage } from './storage.js';
@@ -82,6 +97,11 @@ function oauthStateKey(clientId: string): string {
   return `rakomi:${clientId}:oauth_state`;
 }
 
+/** The `state` of an RP-initiated logout in progress (sessionStorage, single-use). */
+function logoutStateKey(clientId: string): string {
+  return `rakomi:${clientId}:logout_state`;
+}
+
 /**
  * Constant-time string comparison — prevents timing side-channel on OAuth state.
  * JavaScript's === short-circuits on first mismatch, leaking partial timing information.
@@ -94,6 +114,22 @@ function timeSafeEqual(a: string, b: string): boolean {
     result |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
   return result === 0;
+}
+
+/**
+ * An absolute https URL with a host (plain http only on localhost), compared with the `iss` of the
+ * tokens as written: a trailing `/` is refused, since no Rakomi issuer carries one and every
+ * sign-in would then fail its issuer check.
+ */
+function isUsableIssuer(raw: string): boolean {
+  if (raw === '' || raw.endsWith('/')) return false;
+  try {
+    const url = new URL(raw);
+    if (url.protocol === 'https:') return url.hostname !== '';
+    return url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
+  } catch {
+    return false;
+  }
 }
 
 function getViteEnv(): Record<string, string> {
@@ -154,6 +190,23 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
       ? `${window.location.origin}/oauth/callback`
       : undefined);
 
+  const issuer = props.issuer?.trim() ?? '';
+  const postLogoutRedirectUrl = props.postLogoutRedirectUrl ?? redirectUrl;
+
+  const signOutDepsRef = useRef<{
+    key: string;
+    metadata: IssuerMetadataSource;
+    verifyIdToken: IdTokenVerifier | null;
+  } | null>(null);
+  const signOutDepsKey = `${issuer} ${baseUrl} ${clientId ?? ''}`;
+  if (signOutDepsRef.current === null || signOutDepsRef.current.key !== signOutDepsKey) {
+    signOutDepsRef.current = {
+      key: signOutDepsKey,
+      metadata: createIssuerMetadataSource({ issuer, baseUrl, fetch: sdkFetch }),
+      verifyIdToken: clientId ? createIdTokenVerifier({ issuer, baseUrl, clientId, fetch: sdkFetch }) : null,
+    };
+  }
+
   const parentContext = useContext(RakomiContext);
   if (parentContext !== undefined && getNextEnv()['NODE_ENV'] !== 'production') {
     console.warn('[Rakomi] Nested <RakomiProvider> detected. Remove the inner provider.');
@@ -162,6 +215,12 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
   if (!clientId) {
     throw new Error(
       '[Rakomi] clientId is required. Pass it as a prop or set VITE_RAKOMI_CLIENT_ID / NEXT_PUBLIC_RAKOMI_CLIENT_ID.',
+    );
+  }
+
+  if (!isUsableIssuer(issuer)) {
+    throw new Error(
+      '[Rakomi] issuer is required: the exact `iss` of your environment\'s tokens (an https URL without a trailing slash, http only on localhost).',
     );
   }
 
@@ -310,7 +369,26 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
           });
 
           if (result.ok) {
-            await tm.setTokens(result.data);
+            const idToken = typeof result.data.id_token === 'string' && result.data.id_token !== '' ? result.data.id_token : null;
+            const verifyIdToken = signOutDepsRef.current?.verifyIdToken ?? null;
+            let keptIdToken: string | null = null;
+            if (idToken !== null && verifyIdToken !== null) {
+              const userId = decodeUser(result.data.access_token)?.id;
+              if (userId === undefined || !(await verifyIdToken(idToken, userId))) {
+                const error = { code: 'SIGN_IN_FAILED' as const, message: 'id_token_verify_failed' };
+                tm.setSignedOutWithError(error);
+                tm['eventLog'].push({ type: 'sign_in_failed', severity: 'security', error });
+                void endIssuedTokens(result.data, 'client');
+                return;
+              }
+              keptIdToken = idToken;
+            }
+            if (!(await tm.storeSignIn(result.data, { idToken: keptIdToken }))) {
+              const error = { code: 'SIGN_IN_FAILED' as const, message: 'session_ended_during_sign_in' };
+              tm['eventLog'].push({ type: 'sign_in_failed', severity: 'warning', error });
+              tm.setSignedOutWithError(error);
+              return;
+            }
             tm['eventLog'].push({ type: 'signed_in', severity: 'info' });
 
             if (onRedirectCallback) {
@@ -325,6 +403,23 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
         })();
 
         return;
+      }
+    }
+
+    const sentLogoutState = typeof window === 'undefined' ? null : getSessionItem(logoutStateKey(clientId));
+    if (sentLogoutState !== null) {
+      const url = new URL(window.location.href);
+      const returnedState = url.searchParams.get('state') ?? '';
+      if (timeSafeEqual(returnedState, sentLogoutState)) {
+        removeSessionItem(logoutStateKey(clientId));
+        cleanOAuthParams(url);
+        tm['eventLog'].push({ type: 'signed_out', severity: 'info', metadata: { browserSession: 'ended' } });
+      } else if (returnedState !== '' && !url.searchParams.has('code')) {
+        tm['eventLog'].push({
+          type: 'session_mismatch',
+          severity: 'security',
+          metadata: { browserSession: 'not_ended', browserReason: 'callback_mismatch' },
+        });
       }
     }
 
@@ -428,6 +523,7 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
       if (!tm) return { status: 'error', error: { code: 'INVALID_CONFIG' as const, message: 'RakomiProvider not initialized' } };
 
       tm['eventLog'].push({ type: 'sign_in_attempted', severity: 'info' });
+      removeSessionItem(logoutStateKey(clientId));
 
       if (mode === 'anonymous') {
         const anonResult = await anonymousSignIn({
@@ -440,7 +536,12 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
           tm.setSignedOutWithError(anonResult.error);
           return { status: 'error', error: anonResult.error };
         }
-        await tm.setTokens(anonResult.data);
+        if (!(await tm.storeSignIn(anonResult.data, null))) {
+          const error = { code: 'SIGN_IN_FAILED' as const, message: 'session_ended_during_sign_in' };
+          tm['eventLog'].push({ type: 'sign_in_failed', severity: 'warning', error });
+          tm.setSignedOutWithError(error);
+          return { status: 'error', error };
+        }
         tm['eventLog'].push({ type: 'signed_in', severity: 'info' });
         return { status: 'complete' };
       }
@@ -475,7 +576,12 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
           return { status: 'mfa_setup_required', graceDeadlineAt: result.graceDeadlineAt };
         }
 
-        await tm.setTokens(result.data);
+        if (!(await tm.storeSignIn(result.data, null))) {
+          const error = { code: 'SIGN_IN_FAILED' as const, message: 'session_ended_during_sign_in' };
+          tm['eventLog'].push({ type: 'sign_in_failed', severity: 'warning', error });
+          tm.setSignedOutWithError(error);
+          return { status: 'error', error };
+        }
         tm['eventLog'].push({ type: 'signed_in', severity: 'info' });
         return { status: 'complete' };
       }
@@ -536,18 +642,102 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
     [clientId, baseUrl, redirectUrl],
   );
 
-  const signOutImpl = React.useCallback(async (): Promise<void> => {
+  /**
+   * End tokens the server issued that this provider will not keep (a sign-in whose ID token failed,
+   * a refresh that outlived its session): left alone they stay valid until they expire. By the
+   * session's kind; with none recorded, both ends are tried and either confirms it.
+   */
+  async function endIssuedTokens(tokens: OAuthTokenResponse, kind: SessionKind | null): Promise<ServerSignOutOutcome> {
+    const deps = signOutDepsRef.current;
+    if (!deps || !clientId) return { serverSession: 'none' };
+    if (kind === 'client' && !tokens.refresh_token) {
+      return { serverSession: 'ended' };
+    }
+    return endServerSession({
+      kind,
+      refreshToken: tokens.refresh_token || null,
+      accessToken: tokens.access_token || null,
+      clientId,
+      logoutEndpoint: `${baseUrl.replace(/\/$/, '')}/v1/auth/logout`,
+      metadata: deps.metadata,
+      fetch: sdkFetch,
+    });
+  }
+
+  const signOutImpl = React.useCallback(async (options?: SignOutOptions): Promise<SignOutResult> => {
     const tm = tokenManagerRef.current;
-    if (!tm) return;
+    if (!tm) return { serverSession: 'none', browserSession: 'not_needed' };
+    const deps = signOutDepsRef.current;
 
-    await tm.clear();
+    const signOut = tm.beginSignOut();
+    let outcome: ServerSignOutOutcome = { serverSession: 'none' };
+    let material: Awaited<ReturnType<typeof tm.readSignOutMaterial>>;
+    try {
+      const lock = await tm.acquireCrossTabLock();
+      try {
+        material = await tm.readSignOutMaterial();
+        await tm.clear();
+      } finally {
+        lock.release();
+      }
+      tm['eventLog'].push({ type: 'signed_out', severity: 'info' });
+      if (deps) {
+        outcome = await endServerSession({
+          kind: material.kind,
+          refreshToken: material.refreshToken,
+          accessToken: material.accessToken,
+          unreadable: material.unreadable,
+          clientId,
+          logoutEndpoint: `${baseUrl.replace(/\/$/, '')}/v1/auth/logout`,
+          metadata: deps.metadata,
+          fetch: sdkFetch,
+        });
+      }
+      const late = await signOut.settle();
+      const alreadyEnded =
+        outcome.serverSession === 'ended' && late?.serverSession === 'not_confirmed' && 'message' in late.serverError && late.serverError.message === 'sign_out_http_401';
+      if (late !== null && !alreadyEnded && outcome.serverSession !== 'not_confirmed' && late.serverSession !== 'none') outcome = late;
+    } finally {
+      signOut.end();
+    }
+    const server: Pick<SignOutResult, 'serverSession' | 'serverError'> =
+      outcome.serverSession === 'not_confirmed'
+        ? { serverSession: 'not_confirmed', serverError: outcome.serverError }
+        : { serverSession: outcome.serverSession };
 
-    tm['eventLog'].push({ type: 'signed_out', severity: 'info' });
-
-  }, []);
+    if (options?.endBrowserSession === false) return { ...server, browserSession: 'not_requested' };
+    if (!material.browserLogin) return { ...server, browserSession: 'not_needed' };
+    if (material.idToken === null) return { ...server, browserSession: 'not_ended', browserReason: 'id_token_missing' };
+    if (!postLogoutRedirectUrl || typeof window === 'undefined') {
+      return { ...server, browserSession: 'not_ended', browserReason: 'post_logout_redirect_url_missing' };
+    }
+    if (!deps) return { ...server, browserSession: 'not_ended', browserReason: 'discovery_unavailable' };
+    let endSessionEndpoint: string | undefined;
+    try {
+      endSessionEndpoint = (await deps.metadata.get()).endSessionEndpoint;
+    } catch (err) {
+      const reason = err instanceof SignOutAttemptError && err.message === 'discovery_untrusted' ? 'discovery_untrusted' : 'discovery_unavailable';
+      return { ...server, browserSession: 'not_ended', browserReason: reason };
+    }
+    if (endSessionEndpoint === undefined) {
+      return { ...server, browserSession: 'not_ended', browserReason: 'end_session_endpoint_missing' };
+    }
+    const state = generateLogoutState();
+    setSessionItem(logoutStateKey(clientId), state);
+    window.location.assign(
+      buildEndSessionUrl(endSessionEndpoint, {
+        idToken: material.idToken,
+        clientId,
+        postLogoutRedirectUri: postLogoutRedirectUrl,
+        state,
+      }),
+    );
+    return { ...server, browserSession: 'redirecting' };
+  }, [clientId, baseUrl, issuer, postLogoutRedirectUrl]);
 
   tokenManager.signIn = signInImpl;
   tokenManager.signOut = signOutImpl;
+  tokenManager.onDiscardedTokens = endIssuedTokens;
 
   const resolvedRedirect = redirectUrl ?? (typeof window !== 'undefined' ? `${window.location.origin}/oauth/callback` : '');
   const internalsRef = useRef<RakomiInternals | null>(null);
@@ -562,7 +752,12 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
       completeSignIn: async (tokens: OAuthTokenResponse) => {
         const tm = tokenManagerRef.current;
         if (!tm) return;
-        await tm.setTokens(tokens);
+        if (!(await tm.storeSignIn(tokens, null))) {
+          const error = { code: 'SIGN_IN_FAILED' as const, message: 'session_ended_during_sign_in' };
+          tm['eventLog'].push({ type: 'sign_in_failed', severity: 'warning', error });
+          tm.setSignedOutWithError(error);
+          return;
+        }
         tm['eventLog'].push({ type: 'signed_in', severity: 'info' });
       },
       emitEvent: (event) => {

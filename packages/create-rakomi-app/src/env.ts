@@ -52,10 +52,11 @@ const NODE_ONLY_KEYS = new Set<EnvKey>(['RAKOMI_CLIENT_SECRET', 'RAKOMI_REDIRECT
  * `RAKOMI_ISSUER` — the issuer of the environment whose tokens the app accepts (every environment
  * is its own issuer with its own signing keys; there is no default). Read by the templates whose SDK
  * needs it: `node` (`src/config.ts`) and `nextjs` (`src/lib/server/config.ts`) verify access tokens
- * on their own server; `expo` passes it to `<RakomiProvider issuer>` (`src/config.ts`), which
- * `@rakomi/react-native` requires. The `react` template never takes an issuer.
+ * on their own server and `nextjs` also passes it to `<RakomiProvider issuer>` in the browser;
+ * `expo` and `react` pass it to `<RakomiProvider issuer>`, which `@rakomi/react-native` and
+ * `@rakomi/react` require. Every template takes it.
  */
-const ISSUER_TEMPLATES = new Set<TemplateSlug>(['node', 'nextjs', 'expo']);
+const ISSUER_TEMPLATES = new Set<TemplateSlug>(['node', 'nextjs', 'expo', 'react']);
 
 /** The keys actually relevant to a given template — `ENV_KEYS` minus the `node`-only keys for
  * every other template (or an absent/unknown slug — the conservative default), unchanged (full
@@ -94,6 +95,7 @@ const CLIENT_ID_KEY_BY_TEMPLATE: Record<TemplateSlug, string> = {
  */
 export function envKeyNameForTemplate(templateSlug: TemplateSlug, key: EnvKey): string {
   if (key === 'RAKOMI_ISSUER' && templateSlug === 'expo') return 'EXPO_PUBLIC_RAKOMI_ISSUER';
+  if (key === 'RAKOMI_ISSUER' && templateSlug === 'react') return 'VITE_RAKOMI_ISSUER';
   if (key !== 'RAKOMI_CLIENT_ID') return key;
   return CLIENT_ID_KEY_BY_TEMPLATE[templateSlug] ?? key;
 }
@@ -124,6 +126,7 @@ export function dotenvLine(key: string, rawValue: string): string {
  */
 export function renderDotenv(values: Partial<Record<EnvKey, string>>, templateSlug: TemplateSlug): string {
   const lines = keysForTemplate(templateSlug).map((key) => dotenvLine(envKeyNameForTemplate(templateSlug, key), values[key] ?? ''));
+  if (templateSlug === 'nextjs') lines.push(dotenvLine('NEXT_PUBLIC_RAKOMI_ISSUER', values.RAKOMI_ISSUER ?? ''));
   return lines.join('\n') + '\n';
 }
 

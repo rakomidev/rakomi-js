@@ -4,6 +4,9 @@
  * system browser ONLY (`expo-web-browser.openAuthSessionAsync`).
  * PKCE S256 mandatory. State 32 bytes, single-use, 60s TTL, constant-time compare.
  * Confused-deputy guard: the callback must be the redirect URI sent (scheme, authority and path).
+ * Mix-up defence (RFC 9207): an `iss` in the callback must be the expected issuer, and a callback
+ * without one is refused when the issuer's discovery document announces
+ * `authorization_response_iss_parameter_supported`, or cannot be read (fail closed).
  *
  * No `WebView` (codebase guard the project lint guards enforces).
  */
@@ -12,8 +15,10 @@ import type { AuthError, HttpClient } from '@rakomi/sdk-core';
 import {
   buildAuthorizationUrl,
   consumeState,
+  discoveryOriginFor,
   exchangeAuthCode,
   generatePkce,
+  issuerDiscoveryUrls,
   issueState,
   parseOAuthCallbackError,
   redirectUriShapeError,
@@ -31,6 +36,13 @@ export interface StartSocialSignInInput {
   tokenEndpoint: string;
   clientId: string;
   redirectUri: string;
+  /**
+   * The issuer of the app's environment (`<RakomiProvider issuer>`). An `iss` parameter in the
+   * callback (RFC 9207) must equal it, on an error response too. Its discovery document is read: when
+   * it announces `authorization_response_iss_parameter_supported`, or cannot be read or does not
+   * name this issuer, a callback without `iss` is refused.
+   */
+  expectedIssuer: string;
   provider: string;
   scope?: string;
   acrValues?: string;
@@ -110,6 +122,8 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
     acrValues: input.acrValues,
   });
 
+  const issRequired = issuerRequiresIss(http, input.expectedIssuer, input.tokenEndpoint);
+
   const result = await adapter.browser.openAuthSession(authUrl, input.redirectUri, {
     preferEphemeralSession: input.preferEphemeralSession ?? true,
   });
@@ -129,7 +143,7 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
   }
 
   const url = result.url;
-  const parsed = parseCallback(url, input.redirectUri);
+  const parsed = parseCallback(url, input.redirectUri, input.expectedIssuer, await issRequired);
   if (!parsed.ok) {
     await adapter.storage.removeItem(PKCE_STORAGE_KEY).catch(() => undefined);
     return { ok: false, error: parsed.error };
@@ -205,10 +219,49 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
 }
 
 /**
+ * Whether a callback without `iss` is refused (RFC 9207): the issuer's discovery document (RFC 8414,
+ * then OpenID Connect form) announces `authorization_response_iss_parameter_supported`. A document
+ * that cannot be read, or that names another issuer, fails closed (`true`), as in the Swift and
+ * Flutter SDKs. A platform-family issuer's document is read from the deployment the token endpoint
+ * belongs to (a relative token endpoint is resolved by `http` against its base URL). Never rejects.
+ */
+async function issuerRequiresIss(http: HttpClient, expectedIssuer: string, tokenEndpoint: string): Promise<boolean> {
+  let urls: string[];
+  try {
+    urls = discoveryUrlsFor(expectedIssuer, tokenEndpoint);
+  } catch {
+    return true;
+  }
+  for (const url of urls) {
+    let response: Response;
+    try {
+      response = await http.fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
+    } catch {
+      continue;
+    }
+    if (response.status === 404) continue;
+    if (!response.ok) return true;
+    const doc = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    if (typeof doc?.['issuer'] !== 'string' || !sameIssuer(doc['issuer'], expectedIssuer)) return true;
+    return doc['authorization_response_iss_parameter_supported'] === true;
+  }
+  return true;
+}
+
+function discoveryUrlsFor(issuer: string, tokenEndpoint: string): string[] {
+  if (/^https?:\/\//i.test(tokenEndpoint)) {
+    return issuerDiscoveryUrls(issuer, discoveryOriginFor(issuer, new URL(tokenEndpoint).origin));
+  }
+  const urls = issuerDiscoveryUrls(issuer);
+  if (discoveryOriginFor(issuer, issuer) === undefined) return urls;
+  return urls.map((url) => url.slice(new URL(url).origin.length));
+}
+
+/**
  * Parse a callback URL and validate it is the redirect URI the flow sent: scheme, authority and path
  * (confused-deputy guard).
  */
-function parseCallback(callbackUrl: string, expectedRedirectUri: string):
+function parseCallback(callbackUrl: string, expectedRedirectUri: string, expectedIssuer: string, issRequired: boolean):
   | { ok: true; code: string; state: string }
   | { ok: false; error: AuthError } {
   if (!redirectMatches(callbackUrl, expectedRedirectUri)) {
@@ -224,7 +277,24 @@ function parseCallback(callbackUrl: string, expectedRedirectUri: string):
 
   const queryStart = callbackUrl.indexOf('?');
   const query = queryStart >= 0 ? callbackUrl.slice(queryStart + 1) : '';
-  const params = new URLSearchParams(query);
+  const params = new URLSearchParams(query.split('#')[0]);
+  if (params.getAll('iss').length > 1) {
+    return {
+      ok: false,
+      error: { code: 'OAUTH_CALLBACK_ERROR', oauthError: 'oauth_state_mismatch', description: 'iss_duplicate' },
+    };
+  }
+  const iss = params.get('iss');
+  if (iss !== null ? !sameIssuer(iss, expectedIssuer) : issRequired) {
+    return {
+      ok: false,
+      error: {
+        code: 'OAUTH_CALLBACK_ERROR',
+        oauthError: 'oauth_state_mismatch',
+        description: iss !== null ? 'iss_mismatch' : 'iss_missing',
+      },
+    };
+  }
   const error = params.get('error');
   if (error) {
     return {
@@ -245,4 +315,11 @@ function parseCallback(callbackUrl: string, expectedRedirectUri: string):
     };
   }
   return { ok: true, code, state };
+}
+
+/** RFC 9207 §2.4: simple string comparison; one trailing slash is not a different issuer. */
+function sameIssuer(returned: string, expected: string): boolean {
+  const expectedTrimmed = expected.trim();
+  if (expectedTrimmed === '') return false;
+  return returned.replace(/\/$/, '') === expectedTrimmed.replace(/\/$/, '');
 }

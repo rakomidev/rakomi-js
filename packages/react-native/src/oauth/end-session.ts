@@ -81,7 +81,10 @@ export async function endBrowserLogin(input: EndBrowserLoginInput): Promise<stri
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
-  if (result === 'timed_out') return 'timed_out';
+  if (result === 'timed_out') {
+    await adapter.browser.dismissAuthSession?.().catch(() => undefined);
+    return 'timed_out';
+  }
   if (result.type !== 'success') return 'cancelled';
   if (!redirectMatches(result.url, input.postLogoutRedirectUri)) return 'callback_mismatch';
   const query = result.url.indexOf('?');
