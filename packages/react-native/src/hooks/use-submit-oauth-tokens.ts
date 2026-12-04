@@ -15,7 +15,10 @@
  * ```
  *
  * Calling `submit` persists the refresh token to secure storage and dispatches
- * `SIGN_IN_SUCCESS` so `useAuth.isSignedIn` flips to `true` and `getToken` becomes available.
+ * `SIGN_IN_SUCCESS` so `useAuth.isSignedIn` flips to `true` and `getToken` becomes available. It
+ * resolves `{ ok: false, error }` when the tokens were refused and nothing was stored (for example an
+ * ID token that fails verification): the sign-in failed. The tokens are taken as those of a browser
+ * sign-in, so `signOut()` also ends its hosted login.
  */
 
 'use client';
@@ -23,11 +26,12 @@
 import type { OAuthTokenResponse } from '@rakomi/sdk-core';
 
 import { useRakomiContext } from '../context.js';
+import type { SignInSubmitResult } from '../internal/token-runtime.js';
 
-export function useSubmitOAuthTokens(): (tokens: OAuthTokenResponse) => Promise<void> {
+export function useSubmitOAuthTokens(): (tokens: OAuthTokenResponse) => Promise<SignInSubmitResult> {
   const ctx = useRakomiContext();
   return async (tokens: OAuthTokenResponse) => {
     const nonce = await ctx.beginAuthFlow();
-    await ctx.submitOAuthTokens(tokens, nonce);
+    return ctx.submitOAuthTokens(tokens, nonce, { browserSignIn: true });
   };
 }

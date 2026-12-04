@@ -54,6 +54,9 @@ export type TabSyncMessage =
 import type { AuthEvent as CoreAuthEvent } from '@rakomi/sdk-core';
 export type AuthEvent = CoreAuthEvent;
 
+import type { SignOutOptions, SignOutResult } from './oauth/sign-out.js';
+export type { SignOutOptions, SignOutResult } from './oauth/sign-out.js';
+
 /**
  * Decoded JWT user claims (no signature verification — standard SPA practice).
  * Generic T allows extending with custom claims (forward-compatible with future claim shapes).
@@ -189,7 +192,7 @@ export type AuthState<T extends Record<string, unknown> = Record<never, never>> 
       sessionId: undefined;
       error: null;
       signIn: (options?: SignInOptions) => Promise<SignInResult>;
-      signOut: () => Promise<void>;
+      signOut: (options?: SignOutOptions) => Promise<SignOutResult>;
       getToken: () => Promise<TokenResult>;
     }
   | {
@@ -200,7 +203,7 @@ export type AuthState<T extends Record<string, unknown> = Record<never, never>> 
       sessionId: null;
       error: AuthError | null;
       signIn: (options?: SignInOptions) => Promise<SignInResult>;
-      signOut: () => Promise<void>;
+      signOut: (options?: SignOutOptions) => Promise<SignOutResult>;
       getToken: () => Promise<TokenResult>;
     }
   | {
@@ -220,7 +223,7 @@ export type AuthState<T extends Record<string, unknown> = Record<never, never>> 
  */
       isExpiringSoon: boolean;
       signIn: (options?: SignInOptions) => Promise<SignInResult>;
-      signOut: () => Promise<void>;
+      signOut: (options?: SignOutOptions) => Promise<SignOutResult>;
       getToken: () => Promise<TokenResult>;
       switchOrganization: (orgId: string | null) => Promise<SwitchOrgResult>;
     };
@@ -329,7 +332,19 @@ export interface InitialAuthState {
 export interface RakomiProviderProps {
   clientId?: string;
   baseUrl?: string;
+  /**
+   * Required. The issuer of your environment: the exact `iss` its tokens carry (an absolute https
+   * URL; plain http only on localhost). Sign-out reads the revocation and end-session endpoints from
+   * this issuer's discovery document, and the ID token of a hosted-login sign-in is verified against
+   * its signing keys. The provider throws without it.
+   */
+  issuer: string;
   redirectUrl?: string;
+  /**
+   * Where the issuer's logout page returns the browser after `signOut()` ends the hosted login.
+   * Must be registered on the OAuth client as a post-logout redirect URI. Default: `redirectUrl`.
+   */
+  postLogoutRedirectUrl?: string;
   persistence?: 'session' | 'local' | 'memory';
   storage?: TokenStorage;
   initialState?: InitialAuthState;
@@ -369,5 +384,7 @@ export interface OAuthTokenResponse {
   token_type: string;
   expires_in: number;
   refresh_token?: string;
+  /** OpenID Connect ID token (hosted-login sign-in with the `openid` scope). */
+  id_token?: string;
   scope?: string;
 }

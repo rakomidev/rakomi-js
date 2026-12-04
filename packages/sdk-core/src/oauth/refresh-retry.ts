@@ -6,7 +6,8 @@
  *
  * - **Definitive** (the session is over; clear it, never retry): a 4xx carrying an RFC 6749 §5.2
  *   `error` of `invalid_grant`, `invalid_client`, `invalid_token`, `unauthorized_client` or
- *   `access_denied`, or a bare 401 (client authentication failed). Also a 2xx whose body the SDK
+ *   `access_denied`, or a bare 401 (client authentication failed) — except a code rejecting the
+ *   publishable key, which is a configuration error that keeps the session. Also a 2xx whose body the SDK
  *   cannot read: the server already rotated the refresh token, and presenting it again would be a
  *   reuse that revokes every session of the user.
  * - **Retry once, now** ({@link isRefreshRetryOnceStatus}): a 5xx other than 503 and 521–523, or a
@@ -52,12 +53,23 @@ export function isTransientStatus(status: number): boolean {
 }
 
 /**
+ * `true` for an error code that rejects the publishable key a first-party refresh carries
+ * (`missing_api_key`, `invalid_api_key`, `api_key_disabled`, `api_key_expired`, …), not the
+ * refresh token: the app is misconfigured, and the session on the server is untouched.
+ */
+export function isApiKeyRejection(oauthError: string | undefined): boolean {
+  return oauthError !== undefined && oauthError.includes('api_key');
+}
+
+/**
  * `true` when a refresh-grant rejection means the session is over: the server answered with a
  * non-transient 4xx naming the grant or the client as invalid, or a bare 401. A 403 without one
- * of those codes (for example from a proxy in front of the API) is not definitive.
+ * of those codes (for example from a proxy in front of the API) is not definitive, and neither is
+ * a 401 that rejects the publishable key ({@link isApiKeyRejection}).
  */
 export function isDefinitiveRefreshRejection(status: number, oauthError: string | undefined): boolean {
   if (status < 400 || status >= 500 || isTransientStatus(status)) return false;
+  if (isApiKeyRejection(oauthError)) return false;
   if (oauthError !== undefined && DEFINITIVE_OAUTH_ERRORS.has(oauthError)) return true;
   return status === 401;
 }

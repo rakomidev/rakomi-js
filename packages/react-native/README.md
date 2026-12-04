@@ -17,8 +17,8 @@ React Native / Expo SDK for [Rakomi](https://rakomi.com) — EU-native auth-as-a
 > **Not yet wired — calls resolve/return an error placeholder, no network request is made:**
 > `useAuth().signIn()` (direct email+password — use `usePasswordSignIn()`) and `useAuth().switchOrganization()`;
 > `useLinkedAccounts().link()`/`.unlink()`; `useAnonymousSignin().signInAnonymously()`. `<SignIn />`
-> renders social providers and MFA TOTP entry only — there is no password field in the pre-built
-> component. `<UserProfile>` and `<Feature>` are marked preview individually below. Each of these is
+> renders social providers only (MFA happens on the hosted login) — there is no password field in
+> the pre-built component. `<UserProfile>` and `<Feature>` are marked preview individually below. Each of these is
 > also called out at its own symbol in the [full reference docs](https://docs.rakomi.dev/sdk/react-native/authentication/#what-works-today).
 >
 > Token-manager runtime, JWKS verification, social-provider deep-link auto-handler, a bare-RN adapter
@@ -74,7 +74,7 @@ localhost).
 
 - **`<RakomiProvider>`** — context provider. Freezes the native adapter on mount. AppState debounce 300ms. Connectivity transitions wired.
 - **Hooks (parity-locked):** `useAuth`, `useUser`, `useSession`, `useFlag`, `useOrganization`, `useOrganizationList`, `useLinkedAccounts` (preview), `useTranslation`, `useAuthConfig`, `useBranding`, `useAnonymousSignin` (preview), `useBaasPlans`, `useBaasSubscription`. Type-level parity with `@rakomi/react` is enforced by CI — see the status banner above for which hooks make real network calls today.
-- **Components:** `<SignIn />` (social + MFA TOTP — no password field), `<SignUp />`, `<UserButton />`, `<UserProfile />` (preview), `<SignedIn>`, `<SignedOut>`, `<Protect>`, `<Feature>` (preview — reads the JWT directly, no live evaluation). RN primitives only — no HTML, no WebView.
+- **Components:** `<SignIn />` (social; MFA happens on the hosted login; no password field), `<SignUp />`, `<UserButton />`, `<UserProfile />` (preview), `<SignedIn>`, `<SignedOut>`, `<Protect>`, `<Feature>` (preview — reads the JWT directly, no live evaluation). RN primitives only — no HTML, no WebView.
 - **OAuth (RFC 8252):** PKCE S256, 32-byte state with single-use 60s TTL + constant-time comparison, system browser via `expo-web-browser` (`preferEphemeralSession: true` default), confused-deputy guard on callback ingest.
 - **Native adapter contract:** `NativeAuthAdapter` interface with forward-compat slots (`verifiers` for EUDI, `dpopProver` for DPoP, `par` for RFC 9126 PAR).
 - **`tokenCache` injection sugar** — replace storage without re-implementing the full adapter.

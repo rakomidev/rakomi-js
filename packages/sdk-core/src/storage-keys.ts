@@ -20,11 +20,12 @@ import type { CryptoProvider } from './types/adapters.js';
 const SALT = 'rakomi:rn-store:v1';
 
 /** Map a key purpose to a literal namespace. */
-export type StorageKeyPurpose = 'refresh_token' | 'id_token' | 'access_token' | 'jwks_cache' | 'oauth_state' | 'oauth_pkce' | 'session_id' | 'last_active' | 'tenant_install_id';
+export type StorageKeyPurpose = 'refresh_token' | 'id_token' | 'session_kind' | 'access_token' | 'jwks_cache' | 'oauth_state' | 'oauth_pkce' | 'session_id' | 'last_active' | 'tenant_install_id';
 
 const PURPOSE_PREFIX: Record<StorageKeyPurpose, string> = {
   refresh_token: 'rakomi.rt',
   id_token: 'rakomi.idt',
+  session_kind: 'rakomi.skind',
   access_token: 'rakomi.at',
   jwks_cache: 'rakomi.jwks',
   oauth_state: 'rakomi.oauth.state',

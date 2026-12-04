@@ -104,6 +104,7 @@ export {
   verifyWebhook,
 } from './internal/webhook-verify.js';
 
+export type { SignInSubmitResult } from './internal/token-runtime.js';
 export type { SignOutOptions, SignOutResult } from './oauth/end-session.js';
 export type { SocialSignInOutcome, StartSocialSignInInput } from './oauth/social-auth.js';
 export { startSocialSignIn } from './oauth/social-auth.js';

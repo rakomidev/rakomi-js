@@ -96,6 +96,14 @@ const REFRESH_BUFFER_SECONDS = 60;
  */
 const SIGN_OUT_BACKOFF_MS: readonly number[] = [500, 2000];
 
+/**
+ * Clock tolerance of the ID token's time claims (`exp`, `nbf`): the device clock may be off from the
+ * issuer's by up to five minutes. The Swift and Flutter SDKs accept the same bound, as a correction
+ * by the offset of the server's `Date` header; the token responses reach this runtime without their
+ * headers, so here it is a fixed tolerance.
+ */
+const ID_TOKEN_CLOCK_TOLERANCE_SECONDS = 300;
+
 /** Upper bound on a server-supplied `Retry-After` honoured during sign-out. */
 const SIGN_OUT_MAX_RETRY_AFTER_MS = 5000;
 
@@ -111,8 +119,29 @@ export type ServerSignOutOutcome =
   | { serverSession: 'not_confirmed'; serverError: AuthError }
   | { serverSession: 'none' };
 
-/** What `TokenRuntime.signOut` hands the caller that ends the browser login. */
-export type RuntimeSignOutOutcome = ServerSignOutOutcome & { idToken: string | null };
+/**
+ * What `TokenRuntime.signOut` hands the caller that ends the browser login: the stored ID token of a
+ * browser sign-in, or `null` (`browserSignIn` says whether the session came from one at all).
+ */
+export type RuntimeSignOutOutcome = ServerSignOutOutcome & { idToken: string | null; browserSignIn: boolean };
+
+/** The outcome of storing a sign-in's tokens. */
+export type SignInSubmitResult = { ok: true } | { ok: false; error: AuthError };
+
+/** Marker stored with the ID token slot when a session came from a browser sign-in without one. */
+const BROWSER_SIGN_IN_WITHOUT_ID_TOKEN = '-';
+
+/**
+ * How a session ends on the server, recorded at sign-in: a session issued to the OAuth client (a
+ * browser sign-in) by the RFC 7009 revocation of its refresh token; a first-party session (password,
+ * passkey, magic link, code, MFA) only by `POST /v1/auth/logout` with its access token, since the
+ * revocation endpoint ends only sessions of the client that presents the token.
+ */
+type SessionKind = 'client' | 'first_party';
+
+function sessionKindOf(raw: string | null): SessionKind | null {
+  return raw === 'client' || raw === 'first_party' ? raw : null;
+}
 
 function isHttpsOrLocalhost(raw: unknown): boolean {
   if (typeof raw !== 'string') return false;
@@ -137,6 +166,9 @@ function retryAfterMsOf(header: string | null): number | undefined {
   for (const ch of value) if (ch < '0' || ch > '9') return undefined;
   return Number(value) * 1000;
 }
+
+/** A sign-in storage step that failed for a named reason (the sign-in fails with it). */
+class SignInStorageError extends Error {}
 
 class SignOutAttemptError extends Error {
   constructor(readonly authError: AuthError, readonly retryable: boolean) {
@@ -211,6 +243,7 @@ export class TokenRuntime {
   private readonly tokenEndpoint: string;
   private readonly explicitRevocationEndpoint: string | undefined;
   private readonly logoutEndpoint: string | undefined;
+  private readonly firstPartyRefreshEndpoint: string | undefined;
   private readonly signOutBackoffMs: readonly number[];
   private issuerMetadataCached: IssuerMetadata | null = null;
   private readonly storage: KeyValueStore;
@@ -243,14 +276,19 @@ export class TokenRuntime {
 
   private refreshInFlight: Promise<boolean> | null = null;
   private sessionEpoch = 0;
+  private explicitEnds = 0;
   private heldRefreshToken: string | null = null;
   private refreshSlotChain: Promise<void> = Promise.resolve();
+  private lateRefreshEnd: { epoch: number; outcome: ServerSignOutOutcome } | null = null;
+  private signOutsInProgress = 0;
   private refreshAttempts = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private destroyed = false;
 
   private lastRefreshError: AuthError | null = null;
+  private lastSignInError: AuthError | null = null;
   private restorePending = false;
+  private restoreErrorShown = false;
 
   private readonly submitNonces = new Map<string, number>();
   private static readonly NONCE_TTL_MS = 5 * 60 * 1000;
@@ -279,6 +317,7 @@ export class TokenRuntime {
     this.explicitRevocationEndpoint = options.revocationEndpoint;
     this.signOutBackoffMs = options.signOutBackoffMs ?? SIGN_OUT_BACKOFF_MS;
     this.logoutEndpoint = apiBase === undefined ? undefined : `${apiBase}/v1/auth/logout`;
+    this.firstPartyRefreshEndpoint = apiBase === undefined ? undefined : `${apiBase}/v1/auth/refresh`;
     this.jwksUriResolver = createIssuerJwksUriResolver({
       fetchDiscoveryDocument: async (url) => {
         const response = await this.http.fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
@@ -361,21 +400,28 @@ export class TokenRuntime {
     response: OAuthTokenResponse,
     source: 'sign_in' | 'refresh' | 'restore' = 'sign_in',
     epoch: number = this.sessionEpoch,
+    options: { browserSignIn?: boolean; sessionKind?: SessionKind | null } = {},
   ): Promise<boolean> {
+    if (source === 'sign_in') this.lastSignInError = null;
+    const signInStartEnds = source === 'sign_in' ? this.explicitEnds : undefined;
+    const browserSession = options.browserSignIn === true || (typeof response.id_token === 'string' && response.id_token !== '');
+    const kind: SessionKind | null =
+      source === 'sign_in' ? (browserSession ? 'client' : 'first_party') : (options.sessionKind ?? null);
     const user = decodeUser(response.access_token);
     const sessionDecoded = user ? decodeSession(response.access_token, response.expires_in) : null;
     if (!user || !sessionDecoded) {
-      return this.rejectIssuedTokens(response, source, epoch, user ? 'Invalid session claims' : 'Invalid or missing JWT claims');
+      return this.rejectIssuedTokens(response, source, epoch, user ? 'Invalid session claims' : 'Invalid or missing JWT claims', kind);
     }
 
     if (source !== 'sign_in' && epoch !== this.sessionEpoch) {
-      await this.endIssuedTokens(response);
+      await this.endIssuedTokens(response, kind, epoch);
       return false;
     }
 
     if (this.currentUser && this.currentUser.id !== user.id) {
-      await this.clear({ code: 'SIGN_IN_FAILED', message: 'session_mismatch on token set' });
-      await this.endIssuedTokens(response);
+      if (source === 'sign_in') this.lastSignInError = { code: 'SIGN_IN_FAILED', message: 'session_mismatch' };
+      await this.endSession({ code: 'SIGN_IN_FAILED', message: 'session_mismatch on token set' });
+      await this.endIssuedTokens(response, kind);
       return false;
     }
 
@@ -383,46 +429,81 @@ export class TokenRuntime {
       ? response.id_token
       : null;
     if (idToken !== null && !(await this.verifyIdToken(idToken, user.id))) {
-      return this.rejectIssuedTokens(response, source, epoch, 'id_token_verify_failed');
+      return this.rejectIssuedTokens(response, source, epoch, 'id_token_verify_failed', kind);
     }
+    const idTokenSlot = idToken ?? (options.browserSignIn === true ? BROWSER_SIGN_IN_WITHOUT_ID_TOKEN : null);
 
-    const sessionEpoch = source === 'sign_in' ? ++this.sessionEpoch : epoch;
+    let signInEpoch: number | undefined;
+    if (source === 'sign_in') {
+      if (signInStartEnds !== this.explicitEnds) {
+        this.lastSignInError = { code: 'SIGN_IN_FAILED', message: 'session_ended_during_sign_in' };
+        await this.endIssuedTokens(response, kind);
+        return false;
+      }
+      signInEpoch = ++this.sessionEpoch;
+    }
+    const sessionEpoch = signInEpoch ?? epoch;
 
-    if (response.refresh_token) {
-      const refreshToken = response.refresh_token;
+    const refreshToken = response.refresh_token || null;
+    if (refreshToken !== null || source === 'sign_in') {
       let stored: boolean;
       try {
         stored = await this.withRefreshSlot(async (key) => {
           if (sessionEpoch !== this.sessionEpoch) return false;
-          await this.storage.setItem(key, REFRESH_TOKEN_PREFIX + refreshToken, {
-            keychainAccessible: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY',
-            requireAuthentication: this.biometricEnabled,
-            authenticationPrompt: this.biometricEnabled ? this.biometricPrompt : undefined,
-          });
-          if (sessionEpoch === this.sessionEpoch) this.heldRefreshToken = refreshToken;
+          if (source === 'sign_in') {
+            const kindKey = await this.resolveSessionKindKey();
+            await this.storage.removeItem(kindKey);
+            await this.storage.setItem(kindKey, kind ?? 'first_party', { keychainAccessible: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY' });
+            try {
+              try {
+                await this.storage.removeItem(await this.resolveIdTokenKey());
+              } catch {
+                throw new SignInStorageError('id_token_not_cleared');
+              }
+              if (refreshToken !== null) {
+                await this.storage.setItem(key, REFRESH_TOKEN_PREFIX + refreshToken, {
+                  keychainAccessible: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY',
+                  requireAuthentication: this.biometricEnabled,
+                  authenticationPrompt: this.biometricEnabled ? this.biometricPrompt : undefined,
+                });
+              }
+            } catch (err) {
+              await this.storage.removeItem(kindKey).catch(() => undefined);
+              throw err;
+            }
+          } else if (refreshToken !== null) {
+            await this.storage.setItem(key, REFRESH_TOKEN_PREFIX + refreshToken, {
+              keychainAccessible: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY',
+              requireAuthentication: this.biometricEnabled,
+              authenticationPrompt: this.biometricEnabled ? this.biometricPrompt : undefined,
+            });
+          }
+          if (refreshToken !== null) {
+            if (sessionEpoch === this.sessionEpoch) this.heldRefreshToken = refreshToken;
+          }
+          if (source === 'sign_in' && idTokenSlot !== null) {
+            try {
+              await this.storage.setItem(await this.resolveIdTokenKey(), idTokenSlot, { keychainAccessible: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY' });
+            } catch {
+            }
+          }
           return true;
         });
-      } catch {
-        return this.rejectIssuedTokens(response, source, sessionEpoch, 'Refresh token could not be stored');
+      } catch (err) {
+        const message = err instanceof SignInStorageError ? err.message : 'Refresh token could not be stored';
+        return this.rejectIssuedTokens(response, source, sessionEpoch, message, kind);
       }
       if (!stored) {
-        await this.endIssuedTokens(response);
+        if (source === 'sign_in') this.lastSignInError = { code: 'SIGN_IN_FAILED', message: 'session_ended_during_sign_in' };
+        await this.endIssuedTokens(response, kind, source === 'sign_in' ? undefined : epoch);
         return false;
       }
     }
 
     if (sessionEpoch !== this.sessionEpoch) {
-      await this.endIssuedTokens(response);
+      if (source === 'sign_in') this.lastSignInError = { code: 'SIGN_IN_FAILED', message: 'session_ended_during_sign_in' };
+      await this.endIssuedTokens(response, kind, source === 'sign_in' ? undefined : epoch);
       return false;
-    }
-
-    if (source === 'sign_in') {
-      try {
-        const key = await this.resolveIdTokenKey();
-        if (idToken === null) await this.storage.removeItem(key);
-        else await this.storage.setItem(key, idToken, { keychainAccessible: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY' });
-      } catch {
-      }
     }
 
     const clampedExpiresIn = Math.max(10, Math.min(86400, Math.floor(response.expires_in)));
@@ -438,6 +519,16 @@ export class TokenRuntime {
       this.dispatch({ type: 'SIGN_IN_SUCCESS', user, session: this.currentSession });
     }
     return true;
+  }
+
+  /**
+   * Store a sign-in's tokens (see `setTokens`) and say whether the session was published. A refused
+   * response (unusable claims, an ID token that fails verification, a storage failure, a sign-out
+   * that overtook it) is a failure: `SIGN_IN_FAILED` was dispatched where the caller must report it.
+   */
+  async submitSignIn(response: OAuthTokenResponse, options: { browserSignIn?: boolean } = {}): Promise<SignInSubmitResult> {
+    if (await this.setTokens(response, 'sign_in', this.sessionEpoch, options)) return { ok: true };
+    return { ok: false, error: this.lastSignInError ?? { code: 'SIGN_IN_FAILED', message: 'sign_in_not_stored' } };
   }
 
   /**
@@ -473,7 +564,9 @@ export class TokenRuntime {
       return true;
     }
     if (epoch !== this.sessionEpoch && this.currentUser) return false;
-    this.dispatch({ type: 'RESTORE_FAILED' });
+    const configError = this.restorePending && this.lastRefreshError?.code === 'INVALID_CONFIG' ? this.lastRefreshError : undefined;
+    if (configError) this.restoreErrorShown = true;
+    this.dispatch({ type: 'RESTORE_FAILED', ...(configError && { error: configError }) });
     return false;
   }
 
@@ -501,24 +594,42 @@ export class TokenRuntime {
    * epoch, so nothing can present the token between the stop and the revocation. The token read is
    * the stored one (the one this runtime holds when a biometric-gated read would prompt), so a
    * session left stored in an error state or before restore finished is ended too. The server calls
-   * use the values captured before: the RFC 7009 revocation at the issuer's discovered
-   * `revocation_endpoint` (`client_id` in the body) ends the session of the refresh token; without
-   * a refresh token, the logout with the access token held in memory ends a first-party session. A
-   * transport failure, a 429 or a 5xx is retried twice (a `Retry-After` up to five seconds is
-   * honoured); the outcome says whether the server confirmed the end. A session with no refresh
-   * token and no usable access token in memory (or a DPoP-bound one) is not ended on the server.
+   * use the values captured before and the session kind recorded at sign-in: a session of the OAuth
+   * client (a browser sign-in) ends by the RFC 7009 revocation of its refresh token at the issuer's
+   * discovered `revocation_endpoint` (`client_id` in the body); a first-party session (password,
+   * passkey, magic link, code, MFA) by `POST /v1/auth/logout` with the access token held in memory
+   * (`DPoP` and a proof when bound). A transport failure, a 429 or a 5xx is retried twice (a
+   * `Retry-After` up to five seconds is honoured); the outcome says whether the server confirmed the
+   * end. A session that cannot be ended (a first-party one with no access token in memory, a refresh
+   * token that could not be read, no recorded kind) is `not_confirmed`; `none` means no session.
    * The stored ID token, if any, is returned for an RP-initiated logout and deleted.
    *
-   * A refresh in flight stores and reports nothing (see `sessionEpoch`) and ends the tokens it got.
+   * A refresh in flight stores and reports nothing (see `sessionEpoch`) and ends the tokens it got;
+   * the sign-out waits for it, so the outcome covers the session the server rotated to.
    */
   async signOut(): Promise<RuntimeSignOutOutcome> {
-    const accessToken = this.dpopSession?.isBound === true ? null : this.accessToken;
+    this.explicitEnds++;
+    this.signOutsInProgress++;
+    try {
+      return await this.signOutSession();
+    } finally {
+      this.signOutsInProgress--;
+    }
+  }
+
+  private async signOutSession(): Promise<RuntimeSignOutOutcome> {
+    const accessToken = this.accessToken;
     const held = this.heldRefreshToken;
     const readStored = !(this.biometricEnabled && held !== null);
+    const lateRefresh = this.refreshInFlight;
+    const endedEpoch = this.sessionEpoch;
     this.stopSession();
     this.dispatch({ type: 'SIGN_OUT' });
     const taken = this.withRefreshSlot(async (key) => {
+      const idSlot = await this.takeIdToken();
+      const kind = await this.takeSessionKind();
       let stored: string | null = null;
+      let unreadable = false;
       if (readStored) {
         try {
           stored = refreshTokenOf(
@@ -528,22 +639,45 @@ export class TokenRuntime {
             }),
           );
         } catch {
+          unreadable = true;
         }
       }
       try {
         await this.storage.removeItem(key);
       } catch {
       }
-      return stored;
+      return { stored, idSlot, kind, unreadable };
     });
     let refreshToken: string | null = null;
+    let idSlot: string | null = null;
+    let kind: SessionKind | null = null;
+    let unreadable: boolean;
     try {
-      refreshToken = await taken;
+      ({ stored: refreshToken, idSlot, kind, unreadable } = await taken);
     } catch {
+      unreadable = true;
     }
-    const idToken = await this.takeIdToken();
-    const server = await this.endServerSession(refreshToken ?? held, accessToken);
-    return { ...server, idToken };
+    let server = await this.endServerSession({
+      kind,
+      refreshToken: refreshToken ?? held,
+      accessToken,
+      unreadable: unreadable && held === null,
+    });
+    if (lateRefresh !== null) {
+      await lateRefresh.catch(() => false);
+      const late = this.lateRefreshEnd;
+      if (late !== null && late.epoch === endedEpoch) {
+        this.lateRefreshEnd = null;
+        const alreadyEnded =
+          server.serverSession === 'ended' &&
+          late.outcome.serverSession === 'not_confirmed' &&
+          'message' in late.outcome.serverError &&
+          late.outcome.serverError.message === 'sign_out_http_401';
+        if (!alreadyEnded && server.serverSession !== 'not_confirmed' && late.outcome.serverSession !== 'none') server = late.outcome;
+      }
+    }
+    const idToken = idSlot === BROWSER_SIGN_IN_WITHOUT_ID_TOKEN ? null : idSlot;
+    return { ...server, idToken, browserSignIn: idSlot !== null };
   }
 
   /**
@@ -565,12 +699,21 @@ export class TokenRuntime {
    * Clear all auth state. GDPR Art. 17 erasure.
    */
   async clear(error?: AuthError): Promise<void> {
+    this.explicitEnds++;
+    await this.endSession(error);
+  }
+
+  /** End the stored session (see `clear()`); not an explicit end, a sign-in in progress goes on. */
+  private async endSession(error?: AuthError): Promise<void> {
     this.stopSession();
     try {
-      await this.withRefreshSlot((key) => this.storage.removeItem(key));
+      await this.withRefreshSlot(async (key) => {
+        await this.takeIdToken();
+        await this.takeSessionKind();
+        await this.storage.removeItem(key);
+      });
     } catch {
     }
-    await this.takeIdToken();
     if (error) {
       this.dispatch({ type: 'REFRESH_REVOKED', error });
     } else {
@@ -593,6 +736,7 @@ export class TokenRuntime {
     this.refreshAttempts = 0;
     this.lastRefreshError = null;
     this.restorePending = false;
+    this.restoreErrorShown = false;
     if (this.retryTimer) {
       this.clearTimeoutFn(this.retryTimer);
       this.retryTimer = null;
@@ -642,7 +786,34 @@ export class TokenRuntime {
     return this.idTokenKeyResolved;
   }
 
-  /** Read and delete the stored ID token. */
+  private sessionKindKeyResolved: string | null = null;
+
+  private async resolveSessionKindKey(): Promise<string> {
+    if (this.sessionKindKeyResolved) return this.sessionKindKeyResolved;
+    this.sessionKindKeyResolved = await deriveTenantStorageKey(this.crypto, this.tenantId, 'session_kind');
+    return this.sessionKindKeyResolved;
+  }
+
+  /** The recorded kind of the stored session, or `null` (none recorded, or unreadable). */
+  private async readSessionKind(): Promise<SessionKind | null> {
+    try {
+      return sessionKindOf(await this.storage.getItem(await this.resolveSessionKindKey()));
+    } catch {
+      return null;
+    }
+  }
+
+  /** Read and delete the recorded session kind. */
+  private async takeSessionKind(): Promise<SessionKind | null> {
+    const kind = await this.readSessionKind();
+    try {
+      await this.storage.removeItem(await this.resolveSessionKindKey());
+    } catch {
+    }
+    return kind;
+  }
+
+  /** Read and delete the stored ID-token slot (the ID token, or the browser-sign-in marker). */
   private async takeIdToken(): Promise<string | null> {
     try {
       const key = await this.resolveIdTokenKey();
@@ -654,7 +825,12 @@ export class TokenRuntime {
     }
   }
 
-  /** OpenID Connect Core §3.1.3.7: signed by the expected issuer, `aud` = this client, `sub` = the user. */
+  /**
+   * OpenID Connect Core §3.1.3.7: signed by the expected issuer, `aud` containing this client, not
+   * expired (with `ID_TOKEN_CLOCK_TOLERANCE_SECONDS`), `azp` = this client when `aud` names more
+   * than one party (and whenever present), `sub` = the user. `nonce` is not checked: the SDK sends
+   * none (PKCE binds the code to this sign-in, and the ID token comes straight from the token endpoint).
+   */
   private async verifyIdToken(idToken: string, userId: string): Promise<boolean> {
     if (this.expectedIssuer === '') return false;
     try {
@@ -665,9 +841,13 @@ export class TokenRuntime {
           audience: this.clientId,
           algorithms: [...ALLOWED_SIGNING_ALGORITHMS],
           requiredClaims: ['exp', 'sub'],
+          clockTolerance: ID_TOKEN_CLOCK_TOLERANCE_SECONDS,
         }),
       );
-      return result.payload.sub === userId;
+      const { aud, azp, sub } = result.payload;
+      if (Array.isArray(aud) && aud.length > 1 && azp === undefined) return false;
+      if (azp !== undefined && azp !== this.clientId) return false;
+      return sub === userId;
     } catch {
       return false;
     }
@@ -687,22 +867,42 @@ export class TokenRuntime {
   }
 
   /**
-   * End a session on the server: revoke the refresh token (RFC 7009 at the issuer's
-   * `revocation_endpoint`, `client_id` in the body, the same client the refresh grant authenticates
-   * as); without a refresh token, log out with the access token (`POST /v1/auth/logout`, which ends a
-   * first-party session). With both, the logout follows the revocation once, best effort. Transient
-   * failures are retried; the outcome says whether the server confirmed the end.
+   * End a session on the server, by its recorded kind: a client session by the RFC 7009 revocation
+   * of its refresh token (at the issuer's `revocation_endpoint`, `client_id` in the body, the same
+   * client the refresh grant authenticates as); a first-party session by `POST /v1/auth/logout` with
+   * its access token (`DPoP` and a proof when the session is bound). Transient failures are retried;
+   * the outcome says whether the server confirmed the end. A session stored without a recorded kind
+   * (by an earlier SDK version) tries both ends and is ended when either confirms. A session that
+   * cannot be ended (no refresh token or no access token for its kind, a refresh token that could not
+   * be read) is `not_confirmed`, never `none`: `none` means no session was found.
    */
-  private async endServerSession(refreshToken: string | null, accessToken: string | null): Promise<ServerSignOutOutcome> {
-    if (refreshToken !== null) {
-      const outcome = await this.withSignOutRetry(() => this.revokeOnce(refreshToken));
-      if (accessToken !== null) await this.logoutOnce(accessToken).catch(() => undefined);
-      return outcome;
+  private async endServerSession(input: {
+    kind: SessionKind | null;
+    refreshToken: string | null;
+    accessToken: string | null;
+    unreadable?: boolean;
+  }): Promise<ServerSignOutOutcome> {
+    const { kind, refreshToken, accessToken } = input;
+    const notConfirmed = (code: 'INVALID_CONFIG' | 'PROVIDER_ERROR', message: string): ServerSignOutOutcome => ({
+      serverSession: 'not_confirmed',
+      serverError: { code, message },
+    });
+    if (input.unreadable === true && refreshToken === null && (kind === 'client' || accessToken === null)) {
+      return notConfirmed('PROVIDER_ERROR', 'refresh_token_unreadable');
     }
-    if (accessToken !== null && this.logoutEndpoint !== undefined) {
+    if (refreshToken === null && accessToken === null) return { serverSession: 'none' };
+    if (kind === 'client') {
+      if (refreshToken === null) return notConfirmed('INVALID_CONFIG', 'sign_out_refresh_token_missing');
+      return this.withSignOutRetry(() => this.revokeOnce(refreshToken));
+    }
+    if (kind === 'first_party') {
+      if (accessToken === null) return notConfirmed('INVALID_CONFIG', 'sign_out_access_token_missing');
       return this.withSignOutRetry(() => this.logoutOnce(accessToken));
     }
-    return { serverSession: 'none' };
+    const revoked = refreshToken === null ? null : await this.endServerSession({ kind: 'client', refreshToken, accessToken });
+    const loggedOut = accessToken === null ? null : await this.endServerSession({ kind: 'first_party', refreshToken, accessToken });
+    if (revoked?.serverSession === 'ended' || loggedOut?.serverSession === 'ended') return { serverSession: 'ended' };
+    return loggedOut ?? revoked ?? { serverSession: 'none' };
   }
 
   private async revokeOnce(refreshToken: string): Promise<Response> {
@@ -731,7 +931,21 @@ export class TokenRuntime {
     if (this.logoutEndpoint === undefined) {
       throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'logout_endpoint_missing' }, false);
     }
-    return this.http.fetch(this.logoutEndpoint, {
+    const endpoint = this.logoutEndpoint;
+    const dpop = this.dpopSession;
+    if (dpop?.isBound === true) {
+      let proof: string;
+      try {
+        proof = await dpop.resolveProof('POST', endpoint);
+      } catch {
+        throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'dpop_prover_unavailable' }, false);
+      }
+      return this.http.fetch(endpoint, {
+        method: 'POST',
+        headers: { Authorization: `DPoP ${accessToken}`, DPoP: proof, Accept: 'application/json' },
+      });
+    }
+    return this.http.fetch(endpoint, {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
     });
@@ -824,9 +1038,16 @@ export class TokenRuntime {
    * End, best effort, tokens the server issued that this runtime will not keep (a refresh that
    * outlived its session, a response it cannot use): left alone they stay valid until they expire.
    */
-  private async endIssuedTokens(response: OAuthTokenResponse): Promise<void> {
-    const accessToken = this.dpopSession?.isBound === true || !response.access_token ? null : response.access_token;
-    await this.endServerSession(response.refresh_token || null, accessToken);
+  private async endIssuedTokens(response: OAuthTokenResponse, kind: SessionKind | null, refreshEpoch?: number): Promise<void> {
+    const refreshToken = response.refresh_token || null;
+    const accessToken = response.access_token || null;
+    let outcome: ServerSignOutOutcome;
+    if (kind === 'client' && refreshToken === null) {
+      outcome = { serverSession: 'ended' };
+    } else {
+      outcome = await this.endServerSession({ kind, refreshToken, accessToken });
+    }
+    if (refreshEpoch !== undefined) this.lateRefreshEnd = { epoch: refreshEpoch, outcome };
   }
 
   /**
@@ -840,14 +1061,16 @@ export class TokenRuntime {
     source: 'sign_in' | 'refresh' | 'restore',
     epoch: number,
     message: string,
+    kind: SessionKind | null,
   ): Promise<false> {
     if (source === 'sign_in') {
-      this.dispatch({ type: 'SIGN_IN_FAILED', error: { code: 'SIGN_IN_FAILED', message } });
+      this.lastSignInError = { code: 'SIGN_IN_FAILED', message };
+      this.dispatch({ type: 'SIGN_IN_FAILED', error: this.lastSignInError });
     } else {
       this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'unusable_token_response' } });
       await this.clearIfCurrent(epoch, { code: 'REFRESH_FAILED', reason: 'revoked', message });
     }
-    await this.endIssuedTokens(response);
+    await this.endIssuedTokens(response, kind, source === 'sign_in' ? undefined : epoch);
     return false;
   }
 
@@ -857,7 +1080,7 @@ export class TokenRuntime {
    */
   private async clearIfCurrent(epoch: number, error: AuthError): Promise<void> {
     if (epoch !== this.sessionEpoch) return;
-    await this.clear(error);
+    await this.endSession(error);
   }
 
   /**
@@ -945,6 +1168,7 @@ export class TokenRuntime {
 
   private async performRefresh(opts: { duringRestore?: boolean } = {}): Promise<boolean> {
     if (this.refreshInFlight) return this.refreshInFlight;
+    if (this.signOutsInProgress > 0) return false;
     const inFlight: Promise<boolean> = this.doRefresh(opts).finally(() => {
       if (this.refreshInFlight === inFlight) this.refreshInFlight = null;
     });
@@ -979,13 +1203,15 @@ export class TokenRuntime {
     }
 
     let raw: string | null;
+    let kind: SessionKind | null = null;
     try {
-      raw = await this.withRefreshSlot((key) =>
-        this.storage.getItem(key, {
+      raw = await this.withRefreshSlot(async (key) => {
+        kind = await this.readSessionKind();
+        return this.storage.getItem(key, {
           requireAuthentication: this.biometricEnabled,
           authenticationPrompt: this.biometricEnabled ? this.biometricPrompt : undefined,
-        }),
-      );
+        });
+      });
     } catch {
       raw = null;
     }
@@ -1007,27 +1233,38 @@ export class TokenRuntime {
     }
     const refreshToken = raw.slice(REFRESH_TOKEN_PREFIX.length);
 
+    const endpoint = kind === 'client' ? this.tokenEndpoint : kind === 'first_party' ? this.firstPartyRefreshEndpoint : undefined;
+    if (endpoint === undefined) {
+      const message = kind === null ? 'session_kind_unknown' : 'refresh_endpoint_missing';
+      this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: message } });
+      await this.clearIfCurrent(epoch, { code: 'REFRESH_FAILED', reason: 'revoked', message });
+      return false;
+    }
+    const firstPartyApiKey = kind === 'first_party' ? this.clientId : undefined;
+
     if (this.dpopSession?.isBound) {
       const dResult = await refreshWithDpop({
         http: this.http,
-        tokenEndpoint: this.tokenEndpoint,
+        tokenEndpoint: endpoint,
         refreshToken,
         clientId: this.clientId,
+        ...(firstPartyApiKey !== undefined && { firstPartyApiKey }),
         dpopSession: this.dpopSession,
       });
       if (!dResult.ok) {
         return this.handleDpopRefreshFailure(dResult.error, opts.duringRestore ?? false, epoch);
       }
-      return this.completeRefresh(dResult.tokens, opts.duringRestore ?? false, epoch);
+      return this.completeRefresh(dResult.tokens, opts.duringRestore ?? false, epoch, kind);
     }
 
     const outcome = await refreshWithOneImmediateRetry({
       send: () =>
         refreshAccessToken({
           http: this.http,
-          tokenEndpoint: this.tokenEndpoint,
+          tokenEndpoint: endpoint,
           refreshToken,
           clientId: this.clientId,
+          ...(firstPartyApiKey !== undefined && { firstPartyApiKey }),
         }),
       retryOnceTrigger: refreshRetryOnceTriggerOf,
       isSettled: isSettledRefreshResult,
@@ -1039,6 +1276,12 @@ export class TokenRuntime {
 
     if (!result.ok) {
       this.emitEvent?.({ type: 'refresh_failed', metadata: { code: result.error.code } });
+      if (outcome.uncertainAfter !== undefined && epoch !== this.sessionEpoch) {
+        this.lateRefreshEnd = {
+          epoch,
+          outcome: { serverSession: 'not_confirmed', serverError: { code: 'NETWORK_ERROR', message: 'refresh_outcome_unknown' } },
+        };
+      }
       if (this.isAuthError(result.error)) {
         await this.clearIfCurrent(epoch, result.error);
         return false;
@@ -1046,7 +1289,7 @@ export class TokenRuntime {
       return this.scheduleRetry(result.error, opts.duringRestore ?? false, epoch);
     }
 
-    return this.completeRefresh(result.tokens, opts.duringRestore ?? false, epoch);
+    return this.completeRefresh(result.tokens, opts.duringRestore ?? false, epoch, kind);
   }
 
   /**
@@ -1058,14 +1301,21 @@ export class TokenRuntime {
    * A refresh whose session ended or was replaced while it ran (`epoch` moved on) stores nothing,
    * dispatches nothing, ends the tokens it got and fails.
    */
-  private async completeRefresh(tokens: OAuthTokenResponse, duringRestore: boolean, epoch: number): Promise<boolean> {
+  private async completeRefresh(
+    tokens: OAuthTokenResponse,
+    duringRestore: boolean,
+    epoch: number,
+    kind: SessionKind | null,
+  ): Promise<boolean> {
     if (epoch !== this.sessionEpoch) {
       this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'session_ended_during_refresh' } });
-      await this.endIssuedTokens(tokens);
+      await this.endIssuedTokens(tokens, kind, epoch);
       return false;
     }
     const resumedRestore = this.restorePending;
-    const accepted = await this.setTokens(tokens, duringRestore || resumedRestore ? 'restore' : 'refresh', epoch);
+    const accepted = await this.setTokens(tokens, duringRestore || resumedRestore ? 'restore' : 'refresh', epoch, {
+      sessionKind: kind,
+    });
     if (!accepted) {
       if (epoch !== this.sessionEpoch) {
         this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'session_ended_during_refresh' } });
@@ -1073,6 +1323,7 @@ export class TokenRuntime {
       return false;
     }
     this.restorePending = false;
+    this.restoreErrorShown = false;
     this.refreshAttempts = 0;
     this.lastRefreshError = null;
     this.emitEvent?.({ type: 'refresh_succeeded' });
@@ -1106,12 +1357,38 @@ export class TokenRuntime {
   }
 
   /**
+   * A refresh refused for the app's configuration (the publishable key, on the Bearer or the
+   * DPoP-bound path): definitive for the configuration, nothing about the session, which is kept.
+   * The app sees the error as it is (`INVALID_CONFIG` with its status and code); no backoff retry
+   * of a key that will be refused again — the next foreground, reconnect or `getToken()` tries once
+   * more.
+   */
+  private holdForConfigError(error: AuthError, duringRestore: boolean): boolean {
+    if (this.retryTimer) {
+      this.clearTimeoutFn(this.retryTimer);
+      this.retryTimer = null;
+    }
+    this.refreshAttempts = 0;
+    this.lastRefreshError = error;
+    if (duringRestore) this.restorePending = true;
+    if (!this.restorePending) this.dispatch({ type: 'REFRESH_NETWORK_ERROR', error });
+    else this.reportPendingRestoreFailure(error);
+    return false;
+  }
+
+  /** A failure of a pending restore that already showed the app an error replaces that error. */
+  private reportPendingRestoreFailure(error: AuthError): void {
+    if (this.restoreErrorShown) this.dispatch({ type: 'RESTORE_FAILED', error });
+  }
+
+  /**
    * Back off and retry a transient refresh failure. The session is never cleared here: when the
    * budget is spent the typed transient error is surfaced (state `offline_stale` when signed in)
    * and the stored refresh token waits for the next foreground / reconnect / `getToken()`.
    */
   private scheduleRetry(error: AuthError, duringRestore: boolean, epoch: number): boolean {
     if (epoch !== this.sessionEpoch) return false;
+    if (error.code === 'INVALID_CONFIG') return this.holdForConfigError(error, duringRestore);
     const transient = toTransientError(error);
     this.lastRefreshError = transient;
     if (duringRestore) this.restorePending = true;
@@ -1127,6 +1404,8 @@ export class TokenRuntime {
       if (!restoring) {
         this.dispatch({ type: 'REFRESH_NETWORK_ERROR', error: transient });
         this.dispatch({ type: 'OFFLINE_STALE' });
+      } else {
+        this.reportPendingRestoreFailure(transient);
       }
       return false;
     }
@@ -1134,6 +1413,8 @@ export class TokenRuntime {
     this.emitEvent?.({ type: 'network_retry', metadata: { delayMs: delay, attempt: this.refreshAttempts } });
     if (!restoring) {
       this.dispatch({ type: 'REFRESH_NETWORK_ERROR', error: transient });
+    } else {
+      this.reportPendingRestoreFailure(transient);
     }
 
     if (this.retryTimer) this.clearTimeoutFn(this.retryTimer);

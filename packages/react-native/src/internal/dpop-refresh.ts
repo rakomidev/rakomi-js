@@ -41,6 +41,11 @@ export interface RefreshWithDpopInput {
   tokenEndpoint: string;
   refreshToken: string;
   clientId: string;
+  /**
+   * A first-party session: `tokenEndpoint` is `POST /v1/auth/refresh` and this publishable key is
+   * sent as `X-API-Key` (see `refreshAccessToken`). The proof's `htu` is that endpoint.
+   */
+  firstPartyApiKey?: string;
   /** When bound, a proof is attached; absent / unbound ⇒ a plain Bearer refresh. */
   dpopSession?: DpopSession;
 }
@@ -89,6 +94,7 @@ async function refreshWithDpopOnce(input: RefreshWithDpopInput): Promise<DpopRef
       tokenEndpoint: input.tokenEndpoint,
       refreshToken: input.refreshToken,
       clientId: input.clientId,
+      ...(input.firstPartyApiKey !== undefined && { firstPartyApiKey: input.firstPartyApiKey }),
     });
     if (result.ok) {
       await session?.observeTokenType(result.tokens.token_type, false);
@@ -110,6 +116,7 @@ async function refreshWithDpopOnce(input: RefreshWithDpopInput): Promise<DpopRef
     tokenEndpoint: input.tokenEndpoint,
     refreshToken: input.refreshToken,
     clientId: input.clientId,
+    ...(input.firstPartyApiKey !== undefined && { firstPartyApiKey: input.firstPartyApiKey }),
     dpopProof: proof,
   });
 
@@ -126,6 +133,7 @@ async function refreshWithDpopOnce(input: RefreshWithDpopInput): Promise<DpopRef
       tokenEndpoint: input.tokenEndpoint,
       refreshToken: input.refreshToken,
       clientId: input.clientId,
+      ...(input.firstPartyApiKey !== undefined && { firstPartyApiKey: input.firstPartyApiKey }),
       dpopProof: retryProof,
     });
   }

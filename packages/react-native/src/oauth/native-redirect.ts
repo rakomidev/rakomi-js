@@ -43,9 +43,12 @@ export function isClaimableDnsName(host: string): boolean {
 
 /**
  * The raw authority of an `https://` string, before any parser normalises it: WHATWG `URL` drops an
- * explicit default port (`:443`) and reads a backslash as a path separator.
+ * explicit default port (`:443`), reads a backslash as a path separator, skips extra slashes
+ * (`https:///host`) and converts an internationalised host to its `xn--` form. `null` when the
+ * string does not start with `https://`.
  */
-function rawAuthority(uri: string): string {
+function rawAuthority(uri: string): string | null {
+  if (uri.slice(0, 'https://'.length).toLowerCase() !== 'https://') return null;
   const rest = uri.slice('https://'.length);
   let end = rest.length;
   for (const sep of ['/', '?', '#', '\\']) {
@@ -71,13 +74,15 @@ export function nativeRedirectUriError(uri: string): string | undefined {
   }
   if (scheme !== 'https') return undefined;
   if (uri.includes('\\')) return 'A claimed https redirectUri carries no backslash';
-  if (parsed.username !== '' || parsed.password !== '' || rawAuthority(uri).includes('@')) {
+  const authority = rawAuthority(uri);
+  if (authority === null || authority === '') return 'A claimed https redirectUri is written https://<host>/…';
+  if (parsed.username !== '' || parsed.password !== '' || authority.includes('@')) {
     return 'A claimed https redirectUri carries no user information';
   }
-  if (parsed.port !== '' || rawAuthority(uri).includes(':')) {
+  if (parsed.port !== '' || authority.includes(':')) {
     return 'A claimed https redirectUri carries no port: App Links and Universal Links are associated with a domain on the default port';
   }
-  if (!isClaimableDnsName(parsed.hostname)) {
+  if (!isClaimableDnsName(authority)) {
     return 'A claimed https redirectUri needs a domain the app owns: a dotted DNS name, not a loopback host, an IP literal or a single label';
   }
   return undefined;
