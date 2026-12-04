@@ -101,9 +101,9 @@ export const PRIVATE_USE_SCHEME_DENYLIST: readonly string[] = Object.freeze([
  * Reverse-DNS namespaces held by operating-system and browser vendors, whose registered handlers open
  * system surfaces (`microsoft.windows.camera:`, `com.apple.…`, `x-apple.systempreferences:`). RFC 8252
  * §7.1: an app's scheme is "a reverse domain name based on a domain name under its control"; a client
- * cannot control these, so a scheme equal to one of them or below it (`<namespace>.…`) is refused.
+ * cannot control these, so a scheme equal to one of them or below it (`<namespace>.…`) is refused. Frozen.
  */
-const PLATFORM_SCHEME_NAMESPACES: readonly string[] = Object.freeze([
+export const PLATFORM_SCHEME_NAMESPACES: readonly string[] = Object.freeze([
   'apple', 'com.apple',
   'microsoft', 'com.microsoft', 'windows', 'com.windows',
   'google', 'com.google', 'android', 'com.android', 'chrome', 'org.chromium',
@@ -112,9 +112,9 @@ const PLATFORM_SCHEME_NAMESPACES: readonly string[] = Object.freeze([
 
 /**
  * Leading-label prefixes that name a vendor's handler family rather than a domain (`ms-settings`,
- * `ms-windows-store`, `x-apple-reminderkit`): a scheme whose first label starts with one is refused.
+ * `ms-windows-store`, `x-apple-reminderkit`): a scheme whose first label starts with one is refused. Frozen.
  */
-const PLATFORM_SCHEME_LABEL_PREFIXES: readonly string[] = Object.freeze(['ms-', 'x-apple', 'android-']);
+export const PLATFORM_SCHEME_LABEL_PREFIXES: readonly string[] = Object.freeze(['ms-', 'x-apple', 'android-']);
 
 /**
  * True iff a scheme sits in an operating-system or browser vendor's namespace: it equals or falls below a

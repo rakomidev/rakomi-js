@@ -1,6 +1,6 @@
 {
   "name": "@rakomi/react-native",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "description": "React Native / Expo SDK for Rakomi authentication.",
   "keywords": [
     "rakomi",
@@ -73,12 +73,16 @@
     "test": "node ../../scripts/assert-not-story-agent-worktree.mjs test && node ../../scripts/ci/vitest-fork-crash-retry.mjs --results ./test-results.json -- vitest run"
   },
   "peerDependencies": {
-    "expo": ">=54",
+    "expo": ">=55",
+    "expo-web-browser": ">=55.0.11",
     "react": ">=18",
     "react-native": ">=0.81"
   },
   "peerDependenciesMeta": {
     "expo": {
+      "optional": true
+    },
+    "expo-web-browser": {
       "optional": true
     },
     "react-native": {

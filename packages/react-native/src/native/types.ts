@@ -46,6 +46,22 @@ export interface SystemBrowser {
     redirectUri: string,
     options?: BrowserAuthSessionOptions,
   ): Promise<BrowserAuthSessionResult>;
+
+  /**
+ * Whether `openAuthSession` can return a claimed `https` redirect (RFC 8252 §7.2) on this device.
+ * `false` on iOS before 17.4 and macOS before 14.4 (no `https` callback for
+ * ASWebAuthenticationSession): `startSocialSignIn` then refuses an `https` `redirectUri` with
+ * `redirect_uri_https_unsupported_os` before the browser opens, instead of a sheet that never returns.
+ */
+  supportsHttpsCallback(): Promise<boolean>;
+
+  /**
+   * Whether `openAuthSession` with `preferEphemeralSession: true` is sure to keep no cookie of the
+   * hosted login: `true` for `ASWebAuthenticationSession` (iOS, macOS). On Android the browser tab
+   * shares the browser's cookies, so `signOut()` also ends the browser login there, as for a
+   * persistent browser session. Absent counts as `false` (the safe side).
+   */
+  ephemeralSessionGuaranteed?(): Promise<boolean>;
 }
 
 export interface DeepLinkSubscription {

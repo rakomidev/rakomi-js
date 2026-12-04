@@ -9,6 +9,7 @@ import type { AuthError, AuthMachineState, HasParams, SignInOptions, SignInResul
 import { hasPermission, hasRole } from '@rakomi/sdk-core';
 
 import { useRakomiContext } from '../context.js';
+import type { SignOutOptions, SignOutResult } from '../oauth/end-session.js';
 
 /**
  * Discriminated-union AuthState — identical to `@rakomi/react`'s `AuthState`.
@@ -30,7 +31,7 @@ export type AuthState =
       error: null;
       state: AuthMachineState;
       signIn: (options?: SignInOptions) => Promise<SignInResult>;
-      signOut: () => Promise<void>;
+      signOut: (options?: SignOutOptions) => Promise<SignOutResult>;
       getToken: () => Promise<TokenResult>;
     }
   | {
@@ -42,7 +43,7 @@ export type AuthState =
       error: AuthError | null;
       state: AuthMachineState;
       signIn: (options?: SignInOptions) => Promise<SignInResult>;
-      signOut: () => Promise<void>;
+      signOut: (options?: SignOutOptions) => Promise<SignOutResult>;
       getToken: () => Promise<TokenResult>;
     }
   | {
@@ -56,7 +57,7 @@ export type AuthState =
       isExpiringSoon: boolean;
       has: (params: HasParams) => boolean;
       signIn: (options?: SignInOptions) => Promise<SignInResult>;
-      signOut: () => Promise<void>;
+      signOut: (options?: SignOutOptions) => Promise<SignOutResult>;
       getToken: () => Promise<TokenResult>;
       switchOrganization: (orgId: string | null) => Promise<SwitchOrgResult>;
     };

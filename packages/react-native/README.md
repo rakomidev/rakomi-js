@@ -369,7 +369,7 @@ See [`SECURITY.md`](./SECURITY.md) and [`COMPLIANCE.md`](./COMPLIANCE.md) for OW
 
 - ❌ Don't store refresh tokens in `AsyncStorage` — it's not encrypted at rest.
 - ❌ Don't ship without `expo prebuild` only if you're using bare-RN with custom native modules. Default Expo-managed flows do **not** require `expo prebuild`.
-- ❌ Don't use generic redirect schemes (`myapp://`) — register a reverse-DNS one (`com.example.myapp:/oauth/callback`) to defeat custom-scheme hijacking. Sign-in refuses a `redirectUri` the server would not register (`INVALID_CONFIG`) before it opens the browser.
+- ❌ Don't use generic redirect schemes (`myapp://`) — prefer a claimed `https` redirect URI (Universal Links / App Links; the server then reuses stored consent), or at least a reverse-DNS scheme (`com.example.myapp:/oauth/callback`), to defeat custom-scheme hijacking. Sign-in refuses a `redirectUri` the server would not register (`INVALID_CONFIG`) before it opens the browser.
 
 ## Threat model — what the SDK does NOT defend against
 
