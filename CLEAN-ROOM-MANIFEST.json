@@ -100,7 +100,7 @@
     },
     {
       "name": "rakomi",
-      "version": "0.6.1",
+      "version": "0.6.2",
       "tagPrefix": "cli",
       "emittedSymbols": [],
       "fileCount": 37
@@ -237,7 +237,7 @@
     },
     {
       "path": "packages/cli/src/tenants-client.ts",
-      "sha256": "sha256:73deb79b032216db559d5c5dfd9342670855122f57f15ae895a3229c0e7b7fbd"
+      "sha256": "sha256:6a94a5876a4c0736abce5411c4cd1db973506c9cdd11cbec6ac152ef2d158e26"
     },
     {
       "path": "packages/cli/src/token-refresh.ts",
