@@ -150,11 +150,31 @@ export interface ListTenantMembershipsResult {
   readonly data: readonly TenantMembership[];
 }
 
-function describeCallerUnverified(action: 'list your tenant memberships' | 'look up this tenant membership'): string {
-  return (
-    `Could not ${action}: your account e-mail is not verified (or is disabled). Verify your e-mail ` +
-    'and sign in again.'
-  );
+type MembershipAction = 'list your tenant memberships' | 'look up this tenant membership';
+
+/** The 403s the membership endpoints answer, by the API's own machine code: the bearer guard refuses a token that
+ * is not the CLI's own platform sign-in (`auth.ts` OAUTH-02), and the route refuses an unverified or blocked account.
+ * Any other 403 is reported with its code, never guessed. */
+const OAUTH_CLIENT_TOKEN_REFUSED_CODE = 'auth/oauth_client_token_refused';
+const EMAIL_NOT_VERIFIED_CODE = 'auth/email_not_verified';
+const USER_BLOCKED_CODE = 'auth/user_blocked';
+
+export function describeMembershipForbidden(body: unknown, action: MembershipAction): string {
+  const code = errorCode(body);
+  if (code === OAUTH_CLIENT_TOKEN_REFUSED_CODE) {
+    return (
+      `Could not ${action}: this session was not issued by your Rakomi platform account (for example, it is signed in to a ` +
+      'customer tenant). Tenant memberships are available only when signed in to the Rakomi platform account: run ' +
+      '`rakomi login` without `--tenant-id` for another tenant.'
+    );
+  }
+  if (code === EMAIL_NOT_VERIFIED_CODE) {
+    return `Could not ${action}: your account e-mail is not verified. Verify your e-mail and sign in again.`;
+  }
+  if (code === USER_BLOCKED_CODE) {
+    return `Could not ${action}: your account is disabled. Contact support if this is unexpected.`;
+  }
+  return `Could not ${action}: access was refused (HTTP 403${code ? `, ${code}` : ''}). ${describeError(body, 403)}`;
 }
 
 export async function listTenantMemberships(
@@ -175,7 +195,7 @@ export async function listTenantMemberships(
     throw new CliError('Your session has expired. Run `rakomi login` again.', EXIT.NOT_LOGGED_IN);
   }
   if (result.status === 403) {
-    throw new CliError(describeCallerUnverified('list your tenant memberships'), EXIT.FAIL);
+    throw new CliError(describeMembershipForbidden(result.body, 'list your tenant memberships'), EXIT.FAIL);
   }
   if (result.status !== 200) {
     throw new CliError(`Could not list your tenant memberships: ${describeError(result.body, result.status)}`, EXIT.FAIL);
@@ -209,7 +229,7 @@ export async function getTenantMembershipBySlug(
     return null;
   }
   if (result.status === 403) {
-    throw new CliError(describeCallerUnverified('look up this tenant membership'), EXIT.FAIL);
+    throw new CliError(describeMembershipForbidden(result.body, 'look up this tenant membership'), EXIT.FAIL);
   }
   if (result.status !== 200) {
     throw new CliError(`Could not look up tenant "${opts.slug}": ${describeError(result.body, result.status)}`, EXIT.FAIL);
