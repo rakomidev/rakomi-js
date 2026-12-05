@@ -17,6 +17,7 @@ export const mt: Translations = {
   'signIn.redirecting': 'Qed jiġi rredirezzjonat lejn {provider} ...',
   'signIn.configError': 'L-awtentikazzjoni mhix ikkonfigurata għal din l-applikazzjoni. Ikkuntattja lill-amministratur.',
   'signIn.emailRequired': 'L-indirizz elettroniku huwa meħtieġ.',
+  'signIn.rateLimited': 'Wisq attentati. Erġa pprova wara {minutes} min.',
   'signIn.interstitial.countdown': 'Qed jiġi rredirezzjonat lejn {provider} fi żmien {seconds}s ...',
   'signIn.interstitial.cancel': 'Agħżel metodu ieħor',
 

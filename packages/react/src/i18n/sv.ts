@@ -21,6 +21,7 @@ export const sv: Translations = {
   'signIn.redirecting': 'Omdirigerar till {provider}...',
   'signIn.configError': 'Autentisering är inte konfigurerad för den här applikationen. Kontakta administratören.',
   'signIn.emailRequired': 'E-postadress krävs.',
+  'signIn.rateLimited': 'För många försök. Försök igen om {minutes} min.',
   'signIn.interstitial.countdown': 'Omdirigerar till {provider} om {seconds}s...',
   'signIn.interstitial.cancel': 'Välj en annan metod',
 

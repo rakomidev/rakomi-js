@@ -17,6 +17,7 @@ export const lv: Translations = {
   'signIn.redirecting': 'Novirzīšana uz {provider} ...',
   'signIn.configError': 'Šai lietotnei autentifikācija nav konfigurēta. Sazinieties ar administratoru.',
   'signIn.emailRequired': 'E-pasta adrese ir obligāta.',
+  'signIn.rateLimited': 'Pārāk daudz mēģinājumu. Mēģiniet vēlreiz pēc {minutes} min.',
   'signIn.interstitial.countdown': 'Novirzīšana uz {provider} pēc {seconds}s ...',
   'signIn.interstitial.cancel': 'Izvēlēties citu metodi',
 

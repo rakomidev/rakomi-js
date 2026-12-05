@@ -21,6 +21,7 @@ export const de: Translations = {
   'signIn.redirecting': 'Weiterleitung zu {provider}...',
   'signIn.configError': 'Die Authentifizierung ist für diese Anwendung nicht konfiguriert. Wenden Sie sich an den Administrator.',
   'signIn.emailRequired': 'E-Mail-Adresse ist erforderlich.',
+  'signIn.rateLimited': 'Zu viele Versuche. Versuchen Sie es in {minutes} Min. erneut.',
   'signIn.interstitial.countdown': 'Weiterleitung zu {provider} in {seconds}s...',
   'signIn.interstitial.cancel': 'Andere Methode wählen',
 

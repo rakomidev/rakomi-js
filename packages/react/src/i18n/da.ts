@@ -21,6 +21,7 @@ export const da: Translations = {
   'signIn.redirecting': 'Omdirigerer til {provider}...',
   'signIn.configError': 'Godkendelse er ikke konfigureret for denne applikation. Kontakt administratoren.',
   'signIn.emailRequired': 'E-mailadresse er påkrævet.',
+  'signIn.rateLimited': 'For mange forsøg. Prøv igen om {minutes} min.',
   'signIn.interstitial.countdown': 'Omdirigerer til {provider} om {seconds}s...',
   'signIn.interstitial.cancel': 'Vælg en anden metode',
 

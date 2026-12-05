@@ -21,6 +21,7 @@ export const it: Translations = {
   'signIn.redirecting': 'Reindirizzamento a {provider}...',
   'signIn.configError': "L'autenticazione non è configurata per questa applicazione. Contatti l'amministratore.",
   'signIn.emailRequired': "L'indirizzo email è obbligatorio.",
+  'signIn.rateLimited': 'Troppi tentativi. Riprovi tra {minutes} min.',
   'signIn.interstitial.countdown': 'Reindirizzamento a {provider} tra {seconds}s...',
   'signIn.interstitial.cancel': 'Scelga un altro metodo',
 

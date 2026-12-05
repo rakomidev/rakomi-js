@@ -17,6 +17,7 @@ export const lt: Translations = {
   'signIn.redirecting': 'Nukreipiama į {provider} ...',
   'signIn.configError': 'Šiai programai autentifikavimas nesukonfigūruotas. Susisiekite su administratoriumi.',
   'signIn.emailRequired': 'El. pašto adresas yra privalomas.',
+  'signIn.rateLimited': 'Per daug bandymų. Bandykite dar kartą po {minutes} min.',
   'signIn.interstitial.countdown': 'Nukreipiama į {provider} po {seconds}s ...',
   'signIn.interstitial.cancel': 'Pasirinkti kitą būdą',
 
