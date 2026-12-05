@@ -21,6 +21,7 @@ export const sk: Translations = {
   'signIn.redirecting': 'Presmerovanie na {provider}...',
   'signIn.configError': 'Overenie totožnosti nie je pre túto aplikáciu nakonfigurované. Kontaktujte správcu.',
   'signIn.emailRequired': 'E-mailová adresa je povinná.',
+  'signIn.rateLimited': 'Príliš veľa pokusov. Skúste to znova o {minutes} min.',
   'signIn.interstitial.countdown': 'Presmerovanie na {provider} o {seconds}s...',
   'signIn.interstitial.cancel': 'Vybrať iný spôsob',
 

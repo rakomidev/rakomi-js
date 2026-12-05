@@ -21,6 +21,7 @@ export const bg: Translations = {
   'signIn.redirecting': 'Пренасочване към {provider}...',
   'signIn.configError': 'Удостоверяването не е конфигурирано за това приложение. Свържете се с администратора.',
   'signIn.emailRequired': 'Имейл адресът е задължителен.',
+  'signIn.rateLimited': 'Твърде много опити. Опитайте отново след {minutes} мин.',
   'signIn.interstitial.countdown': 'Пренасочване към {provider} след {seconds}s...',
   'signIn.interstitial.cancel': 'Избор на друг метод',
 

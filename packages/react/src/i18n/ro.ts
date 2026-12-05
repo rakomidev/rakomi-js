@@ -22,6 +22,7 @@ export const ro: Translations = {
   'signIn.redirecting': 'Redirecționare către {provider}...',
   'signIn.configError': 'Autentificarea nu este configurată pentru această aplicație. Contactați administratorul.',
   'signIn.emailRequired': 'Adresa de email este obligatorie.',
+  'signIn.rateLimited': 'Prea multe încercări. Încercați din nou peste {minutes} min.',
   'signIn.interstitial.countdown': 'Redirecționare către {provider} în {seconds}s...',
   'signIn.interstitial.cancel': 'Alegeți altă metodă',
 

@@ -197,9 +197,10 @@ export class RakomiClient {
    *
    * A DPoP-bound token (`cnf.jkt`, RFC 9449) is rejected with `token/invalid_dpop_proof`
    * unless `options.dpop` supplies the request's `DPoP` header value, method and absolute URL
-   * and that proof verifies for this token and this key. The SDK keeps no replay state: pass
-   * `dpop.onJti` to reject a reused proof, otherwise that check is your application's
-   * responsibility. `middleware()` reads the headers and request for you.
+   * and that proof verifies for this token and this key. `verifyToken()` keeps no replay state:
+   * pass `dpop.onJti` to reject a reused proof, otherwise that check is your application's
+   * responsibility. `middleware({ dpop: { origin } })` reads the headers and request for you and
+   * keeps an in-memory replay store unless you pass `onJti`.
    */
   async verifyToken<T extends TokenPayload = TokenPayload>(
     token: string,

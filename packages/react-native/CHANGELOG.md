@@ -1,3 +1,7 @@
+## 0.14.0 — 2026-12-05
+
+- Internal dependency updates.
+
 ## 0.13.0 — 2026-12-04
 
 - `<SignIn>` asks no second factor itself: an account with MFA (TOTP) enters its code on the hosted login, in the system browser, before the authorization code is issued, so the component's own TOTP screen could never open and is removed.

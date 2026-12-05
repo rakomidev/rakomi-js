@@ -27,7 +27,7 @@ import { sendForgotPassword, submitResetPassword } from '../../oauth/password-re
 import { generatePKCE } from '../../oauth/pkce.js';
 import { buildSocialAuthorizeUrl } from '../../oauth/social-auth.js';
 import { generateState } from '../../oauth/state.js';
-import { getErrorMessage } from '../../types.js';
+import { type AuthError, getErrorMessage } from '../../types.js';
 import { isSafeImageSrc, isSafeRedirectUrl } from '../../utils/safe-url.js';
 import type { SignInAction, SignInProps, SignInState } from './types.js';
 
@@ -122,6 +122,10 @@ function SignInInner(props: SignInProps): React.ReactElement {
   const t = useTranslation(locale, undefined, translations);
   const tRef = useRef(t);
   tRef.current = t;
+  const requestErrorText = (error: AuthError): string =>
+    error.code === 'RATE_LIMITED' && error.retryAfterMs !== undefined
+      ? t('signIn.rateLimited', { minutes: Math.max(1, Math.ceil(error.retryAfterMs / 60_000)) })
+      : getErrorMessage(error);
   const globalAppearance = useGlobalAppearance();
   const colorScheme = useColorScheme();
   const prefersDarkScheme = usePrefersDarkScheme();
@@ -611,7 +615,7 @@ function SignInInner(props: SignInProps): React.ReactElement {
         dispatch({ type: 'SET_MAGIC_LINK_SENT', resendAfterSeconds: result.resendAfterSeconds });
       } else {
         internals.emitEvent({ type: 'sign_in_failed', severity: 'warning', metadata: { method: 'magic_link', errorCode: result.error.code } });
-        dispatch({ type: 'SET_ERROR', error: getErrorMessage(result.error) });
+        dispatch({ type: 'SET_ERROR', error: requestErrorText(result.error) });
       }
     } catch {
       dispatch({ type: 'SET_ERROR', error: t('error.unknownError') });
@@ -652,7 +656,7 @@ function SignInInner(props: SignInProps): React.ReactElement {
         dispatch({ type: 'SET_OTP_SENT', resendAfterSeconds: result.resendAfterSeconds, expiresAt: result.expiresAt });
       } else {
         internals.emitEvent({ type: 'sign_in_failed', severity: 'warning', metadata: { method: 'email_otp', errorCode: result.error.code } });
-        dispatch({ type: 'SET_ERROR', error: getErrorMessage(result.error) });
+        dispatch({ type: 'SET_ERROR', error: requestErrorText(result.error) });
       }
     } catch {
       dispatch({ type: 'SET_ERROR', error: t('error.unknownError') });
@@ -829,7 +833,7 @@ function SignInInner(props: SignInProps): React.ReactElement {
       if (result.ok) {
         dispatch({ type: 'RESEND_SENT', resendAfterSeconds: result.resendAfterSeconds });
       } else if (result.error.code !== 'NETWORK_ERROR') {
-        dispatch({ type: 'SET_ERROR', error: getErrorMessage(result.error) });
+        dispatch({ type: 'SET_ERROR', error: requestErrorText(result.error) });
       }
     } catch {
     } finally {

@@ -17,6 +17,7 @@ export const et: Translations = {
   'signIn.redirecting': 'Suunamine teenusesse {provider} ...',
   'signIn.configError': 'Selle rakenduse jaoks pole autentimist seadistatud. Võta ühendust administraatoriga.',
   'signIn.emailRequired': 'E-posti aadress on kohustuslik.',
+  'signIn.rateLimited': 'Liiga palju katseid. Proovige uuesti {minutes} minuti pärast.',
   'signIn.interstitial.countdown': 'Suunamine teenusesse {provider} {seconds} s pärast ...',
   'signIn.interstitial.cancel': 'Vali teine meetod',
 

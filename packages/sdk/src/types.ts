@@ -668,6 +668,8 @@ export interface MiddlewareOptions {
    * DPoP settings for DPoP-bound tokens (`cnf.jkt`, RFC 9449). The middleware always enforces
    * the binding: it reads `Authorization: DPoP <token>` and the `DPoP` header and checks the
    * proof against the request method and URL. A DPoP-bound token sent as `Bearer` is rejected.
+   * Without `dpop.origin`, every `Authorization: DPoP` request is rejected
+   * (`origin_not_configured`); Bearer tokens without `cnf` need no DPoP settings.
    */
   dpop?: MiddlewareDpopOptions;
 }
@@ -676,20 +678,24 @@ export interface MiddlewareOptions {
 export interface MiddlewareDpopOptions {
   /**
    * Public origin of this resource server (for example `https://api.example.com`), used to
-   * build the URL a proof's `htu` is compared against: `origin` + the request path.
+   * build the URL a proof's `htu` is compared against: `origin` + the request path
+   * (RFC 9449 §4.3). Add a path prefix only if a proxy strips it before the request reaches your
+   * app. Must be an absolute `http:` or `https:` URL with no credentials, query or fragment;
+   * any other value throws `RakomiError` (`config/invalid_option`) when the middleware is built.
    *
-   * **Set this in production.** When omitted, the origin is taken from the request's `Host`
-   * header and `req.protocol` (default `https`), and `Host` is chosen by the client. A token
-   * whose audience is accepted by more than one of your resource servers can then be replayed,
-   * together with a proof captured for one of them, against another one: the caller sends the
-   * first server's `Host`, so the proof's `htu` matches. The window is the proof's `iat`
-   * acceptance window (60 seconds), unless each resource server also rejects reused proofs with
-   * its own `onJti`. A fixed `origin` makes a proof for another server fail with `htu_mismatch`.
-   * Set it also when a proxy in front of your app rewrites the `Host` header.
-   * `X-Forwarded-Host` is never read.
+   * **Required to accept DPoP-bound tokens.** Without it the middleware rejects every
+   * `Authorization: DPoP` request with `token/invalid_dpop_proof` (`origin_not_configured`).
+   * The URL is never built from the `Host` or `X-Forwarded-Host` header: the client chooses
+   * those, so a proof made for another server could otherwise match.
    */
   origin?: string;
-  /** Replay hook for the proof's `jti` — see {@link DpopVerifyOptions.onJti}. */
+  /**
+   * Replay hook for the proof's `jti` — see {@link DpopVerifyOptions.onJti}. When omitted, the
+   * middleware keeps its own in-memory store, which covers one process: a proof is accepted once
+   * per middleware instance. Run more than one instance? Pass a hook backed by a shared store
+   * (an atomic set-if-absent with a TTL), or a proof can be replayed against another instance
+   * within its 60-second `iat` window.
+   */
   onJti?: DpopJtiHook;
 }
 
@@ -749,6 +755,7 @@ export type DpopProofRejectionReason =
   | 'scheme_downgrade'
   | 'scheme_mismatch'
   | 'request_context_missing'
+  | 'origin_not_configured'
   | 'unsupported_confirmation'
   | 'malformed'
   | 'multi_header'
