@@ -186,7 +186,9 @@ export const TOKEN_INVALID_DPOP_PROOF = (
   ...createError(
     'token/invalid_dpop_proof',
     `DPoP proof check failed: ${reason}`,
-    'This token is bound to a DPoP key. Send it as "Authorization: DPoP <token>" with a fresh "DPoP" proof header signed by that key for this exact method and URL, and pass the proof, method and URL to the verifier.',
+    reason === 'origin_not_configured'
+      ? 'Server configuration: this middleware has no dpop.origin, so it cannot know the URL a DPoP proof must name. Pass your public origin: middleware({ dpop: { origin: "https://api.example.com" } }).'
+      : 'This token is bound to a DPoP key. Send it as "Authorization: DPoP <token>" with a fresh "DPoP" proof header signed by that key for this exact method and URL, and pass the proof, method and URL to the verifier.',
   ),
   details: { reason },
 });
@@ -498,6 +500,17 @@ export const CONFIG_INVALID_OPTION = (option: 'audience' | 'requiredTenantId' | 
     'config/invalid_option',
     `${option} must be a non-empty string when provided`,
     'Pass a real value, or omit the option entirely. An empty value usually means an unset or empty environment variable — verify configuration at boot.',
+  );
+
+/**
+ * `middleware({ dpop: { origin } })` received a value that is not an absolute http(s) URL, or one
+ * with credentials, a query or a fragment. Thrown as `RakomiError` when the middleware is built.
+ */
+export const CONFIG_INVALID_DPOP_ORIGIN = () =>
+  createError(
+    'config/invalid_option',
+    'dpop.origin must be an absolute http(s) URL with no credentials, query or fragment',
+    'Pass the public origin clients call, e.g. "https://api.example.com" (add a path prefix only if a proxy strips it before the request reaches your app).',
   );
 
 /**

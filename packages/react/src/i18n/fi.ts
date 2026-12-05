@@ -21,6 +21,7 @@ export const fi: Translations = {
   'signIn.redirecting': 'Uudelleenohjataan palveluun {provider}...',
   'signIn.configError': 'Tunnistautumista ei ole määritetty tälle sovellukselle. Ota yhteyttä ylläpitäjään.',
   'signIn.emailRequired': 'Sähköpostiosoite vaaditaan.',
+  'signIn.rateLimited': 'Liian monta yritystä. Yritä uudelleen {minutes} minuutin kuluttua.',
   'signIn.interstitial.countdown': 'Uudelleenohjataan palveluun {provider} {seconds}s kuluttua...',
   'signIn.interstitial.cancel': 'Valitse toinen tapa',
 

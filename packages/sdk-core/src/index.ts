@@ -149,6 +149,7 @@ export type {
   UserVerificationRequirement,
 } from './passkeys/types.js';
 export { asOpaqueUserHandle,PasskeyCeremonyError } from './passkeys/types.js';
+export { rateLimitedError } from './rate-limit.js';
 
 export type { BuildAuthorizationUrlInput } from './oauth/authorize.js';
 export { buildAuthorizationUrl } from './oauth/authorize.js';

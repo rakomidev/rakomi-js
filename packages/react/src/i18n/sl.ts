@@ -17,6 +17,7 @@ export const sl: Translations = {
   'signIn.redirecting': 'Preusmerjanje na {provider} ...',
   'signIn.configError': 'Avtentikacija za to aplikacijo ni konfigurirana. Obrnite se na skrbnika.',
   'signIn.emailRequired': 'E-poštni naslov je obvezen.',
+  'signIn.rateLimited': 'Preveč poskusov. Poskusite znova čez {minutes} min.',
   'signIn.interstitial.countdown': 'Preusmeritev na {provider} čez {seconds}s ...',
   'signIn.interstitial.cancel': 'Izberite drug način',
 

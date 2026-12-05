@@ -21,6 +21,7 @@ export const el: Translations = {
   'signIn.redirecting': 'Ανακατεύθυνση στο {provider}...',
   'signIn.configError': 'Ο έλεγχος ταυτότητας δεν έχει διαμορφωθεί για αυτήν την εφαρμογή. Επικοινωνήστε με τον διαχειριστή.',
   'signIn.emailRequired': 'Η διεύθυνση email είναι υποχρεωτική.',
+  'signIn.rateLimited': 'Πάρα πολλές προσπάθειες. Δοκιμάστε ξανά σε {minutes} λεπτά.',
   'signIn.interstitial.countdown': 'Ανακατεύθυνση στο {provider} σε {seconds}s...',
   'signIn.interstitial.cancel': 'Επιλογή άλλης μεθόδου',
 

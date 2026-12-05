@@ -34,6 +34,7 @@ export interface Translations {
   'signIn.redirecting': string;
   'signIn.configError': string;
   'signIn.emailRequired': string;
+  'signIn.rateLimited': string;
   'signIn.interstitial.countdown': string;
   'signIn.interstitial.cancel': string;
 

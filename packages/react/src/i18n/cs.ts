@@ -22,6 +22,7 @@ export const cs: Translations = {
   'signIn.redirecting': 'Přesměrování na {provider}...',
   'signIn.configError': 'Ověřování není pro tuto aplikaci nakonfigurováno. Kontaktujte správce.',
   'signIn.emailRequired': 'E-mailová adresa je povinná.',
+  'signIn.rateLimited': 'Příliš mnoho pokusů. Zkuste to znovu za {minutes} min.',
   'signIn.interstitial.countdown': 'Přesměrování na {provider} za {seconds}s...',
   'signIn.interstitial.cancel': 'Zvolte jinou metodu',
 
