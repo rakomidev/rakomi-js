@@ -21,6 +21,7 @@ export const nl: Translations = {
   'signIn.redirecting': 'Doorverwijzen naar {provider}...',
   'signIn.configError': 'Verificatie is niet geconfigureerd voor deze applicatie. Neem contact op met de beheerder.',
   'signIn.emailRequired': 'E-mailadres is verplicht.',
+  'signIn.rateLimited': 'Te veel pogingen. Probeer het over {minutes} min. opnieuw.',
   'signIn.interstitial.countdown': 'Doorverwijzen naar {provider} over {seconds}s...',
   'signIn.interstitial.cancel': 'Kies een andere methode',
 

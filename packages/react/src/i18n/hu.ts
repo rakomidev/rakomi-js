@@ -21,6 +21,7 @@ export const hu: Translations = {
   'signIn.redirecting': 'Átirányítás ide: {provider}...',
   'signIn.configError': 'A hitelesítés nincs beállítva ehhez az alkalmazáshoz. Vegye fel a kapcsolatot a rendszergazdával.',
   'signIn.emailRequired': 'Az e-mail-cím megadása kötelező.',
+  'signIn.rateLimited': 'Túl sok próbálkozás. Próbálja újra {minutes} perc múlva.',
   'signIn.interstitial.countdown': 'Átirányítás ide: {provider}, {seconds} másodperc múlva...',
   'signIn.interstitial.cancel': 'Válasszon másik módszert',
 

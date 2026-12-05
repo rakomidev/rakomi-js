@@ -17,6 +17,7 @@ export const pl: Translations = {
   'signIn.redirecting': 'Przekierowywanie do {provider}...',
   'signIn.configError': 'Uwierzytelnianie nie jest skonfigurowane dla tej aplikacji. Skontaktuj się z administratorem.',
   'signIn.emailRequired': 'Adres e-mail jest wymagany.',
+  'signIn.rateLimited': 'Zbyt wiele prób. Spróbuj ponownie za {minutes} min.',
   'signIn.interstitial.countdown': 'Przekierowanie do {provider} za {seconds}s...',
   'signIn.interstitial.cancel': 'Wybierz inną metodę',
 

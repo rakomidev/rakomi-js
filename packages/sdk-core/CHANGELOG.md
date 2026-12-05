@@ -1,3 +1,7 @@
+## 0.14.0 — 2026-12-05
+
+- Internal dependency updates.
+
 ## 0.13.0 — 2026-12-04
 
 - Breaking: the unused `signin.mfa.title`, `signin.mfa.code`, `signin.mfa.submit` and `signin.mfa.unavailable` translation keys are removed (no component reads them; MFA of a browser sign-in is asked on the hosted login).

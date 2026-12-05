@@ -7,7 +7,7 @@
  * HTTPS enforcement: rejects http:// baseUrl on non-localhost.
  */
 
-import { botChallengeError } from '@rakomi/sdk-core';
+import { botChallengeError, rateLimitedError } from '@rakomi/sdk-core';
 
 import { normalizeNetworkError,sdkFetch } from '../lib/fetch-client.js';
 import type { AuthError,OAuthTokenResponse } from '../types.js';
@@ -78,6 +78,8 @@ export async function directSignIn(options: {
 
   const challenge = response.ok ? undefined : botChallengeError(json);
   if (challenge) return { ok: false, error: challenge };
+
+  if (response.status === 429) return { ok: false, error: rateLimitedError(json, response.headers.get('Retry-After')) };
 
   if (response.status === 401 || response.status === 400) {
     const body = json as { detail?: string };

@@ -3,7 +3,7 @@
  * Send magic link email and verify tokens from email links.
  */
 
-import { extractRequestId } from '@rakomi/sdk-core';
+import { extractRequestId, rateLimitedError } from '@rakomi/sdk-core';
 
 import { normalizeNetworkError,sdkFetch } from '../lib/fetch-client.js';
 import type { AuthError, OAuthTokenResponse } from '../types.js';
@@ -45,6 +45,10 @@ export async function sendMagicLink(options: {
     json = await response.json();
   } catch {
     return { ok: false, error: { code: 'NETWORK_ERROR' as const, message: 'Invalid JSON response' } };
+  }
+
+  if (response.status === 429) {
+    return { ok: false, error: rateLimitedError(json, response.headers.get('Retry-After')) };
   }
 
   if (!response.ok) {

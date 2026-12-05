@@ -1,3 +1,12 @@
+## 0.17.0 — 2026-12-05
+
+- Security: `middleware()` compares a DPoP proof's `htu` only with the origin you configure (RFC 9449 §4.3).
+  - Breaking: to accept DPoP-bound tokens, `middleware()` needs `dpop.origin`, the public origin clients call (for example `middleware({ dpop: { origin: 'https://api.example.com' } })`). Without it, every `Authorization: DPoP` request is rejected with `401 token/invalid_dpop_proof` and `details.reason` `origin_not_configured`. Previously the URL was built from the request's `Host` header and `req.protocol`, which the client chooses, so a proof captured for another of your resource servers that accepts the same token could be replayed with that server's `Host`. Bearer tokens without `cnf` need no DPoP settings.
+  - Breaking: an invalid `dpop.origin` (not an absolute `http:` or `https:` URL, or one with credentials, a query or a fragment) throws `RakomiError` with `config/invalid_option` when the middleware is built. A path prefix is allowed for a proxy that strips it.
+  - Breaking: `MiddlewareRequest.protocol` is removed; the middleware no longer reads it.
+  - Without `dpop.onJti`, `middleware()` now rejects a reused DPoP proof (`jti_replay`) with an in-memory store per middleware instance. It covers one process; with more than one instance, pass `onJti` backed by a shared store.
+  - New `DpopProofRejectionReason` value `origin_not_configured`.
+
 ## 0.16.1 — 2026-12-03
 
 - DPoP proof verification (`verifyToken(..., { dpop })`) now accepts a proof `jti` of 16 to 128 characters of any kind, as RFC 9449 §4.2 allows. It used to refuse a `jti` shorter than 22 characters or one with characters outside the base64url alphabet, which refused the RFC's own example `jti` and clients that encode 96 random bits in base64url. Your `onJti` hook can now receive any text up to 128 characters; store it, or a hash of it, as an opaque key.

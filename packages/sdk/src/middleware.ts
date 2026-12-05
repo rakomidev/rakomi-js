@@ -1,7 +1,9 @@
 import { decodeJwt } from 'jose';
 
-import { TOKEN_INVALID_DPOP_PROOF } from './errors.js';
+import { CONFIG_INVALID_DPOP_ORIGIN, RakomiError, TOKEN_INVALID_DPOP_PROOF } from './errors.js';
+import { createMemoryJtiStore } from './internal/memory-jti-store.js';
 import type {
+  DpopJtiHook,
   DpopVerifyOptions,
   MiddlewareOptions,
   SdkEnvironment,
@@ -20,8 +22,6 @@ export interface MiddlewareRequest {
   originalUrl?: string;
   /** Request path + query (Node `req.url`). */
   url?: string;
-  /** `http` or `https` (Express `req.protocol`). Used only when no DPoP `origin` is configured. */
-  protocol?: string;
 }
 
 export interface MiddlewareResponse {
@@ -47,20 +47,43 @@ function headerValue(req: MiddlewareRequest, name: string): string | string[] | 
 }
 
 /**
- * The absolute URL the client addressed: the configured `origin` (or `Host` + protocol) plus the
- * request path. Returns an empty string when it cannot be built — the DPoP check then fails
- * closed (`request_context_missing`).
+ * Validate `dpop.origin` once, when the middleware is built: an absolute `http:`/`https:` URL with
+ * no credentials, query or fragment (a path prefix is allowed). Returns it without a trailing slash.
+ * An invalid value throws `RakomiError` (`config/invalid_option`) at boot.
  */
-function requestUrl(req: MiddlewareRequest, origin: string | undefined): string {
+function resolveDpopOrigin(origin: unknown): string | undefined {
+  if (origin === undefined) return undefined;
+  if (typeof origin !== 'string') throw new RakomiError(CONFIG_INVALID_DPOP_ORIGIN());
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    throw new RakomiError(CONFIG_INVALID_DPOP_ORIGIN());
+  }
+  if (
+    (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.search !== '' ||
+    url.hash !== '' ||
+    origin.includes('?') ||
+    origin.includes('#')
+  ) {
+    throw new RakomiError(CONFIG_INVALID_DPOP_ORIGIN());
+  }
+  const base = `${url.origin}${url.pathname}`;
+  return base.endsWith('/') ? base.slice(0, -1) : base;
+}
+
+/**
+ * The absolute URL the client addressed (RFC 9449 §4.3): the configured `origin` plus the request
+ * path. Never built from `Host` or `X-Forwarded-Host`, which the client chooses. Returns an empty
+ * string when the path is missing — the DPoP check then fails closed (`request_context_missing`).
+ */
+function requestUrl(req: MiddlewareRequest, origin: string): string {
   const path = typeof req.originalUrl === 'string' ? req.originalUrl : req.url;
   if (typeof path !== 'string' || !path.startsWith('/')) return '';
-  if (origin !== undefined) {
-    return `${origin.endsWith('/') ? origin.slice(0, -1) : origin}${path}`;
-  }
-  const host = headerValue(req, 'host');
-  if (typeof host !== 'string' || host.trim() === '') return '';
-  const scheme = req.protocol === 'http' ? 'http' : 'https';
-  return `${scheme}://${host.trim()}${path}`;
+  return `${origin}${path}`;
 }
 
 function hasConfirmationClaim(token: string): boolean {
@@ -115,6 +138,8 @@ export function createMiddleware(
   options?: MiddlewareOptions,
   environmentOverride?: SdkEnvironment,
 ): (req: MiddlewareRequest, res: MiddlewareResponse, next: NextFunction) => void {
+  const dpopOrigin = resolveDpopOrigin(options?.dpop?.origin);
+  const onJti: DpopJtiHook = options?.dpop?.onJti ?? createMemoryJtiStore();
   return (req, res, next) => {
     const verbose = resolveVerbose(req, environmentOverride);
     void (async () => {
@@ -145,16 +170,20 @@ export function createMiddleware(
         const token = authHeader.slice(isBearer ? BEARER_PREFIX.length : DPOP_PREFIX.length).trim();
 
         let dpop: DpopVerifyOptions | undefined;
-        if (isDpop) {
-          dpop = {
-            proof: headerValue(req, 'dpop'),
-            method: typeof req.method === 'string' ? req.method : '',
-            url: requestUrl(req, options?.dpop?.origin),
-            ...(options?.dpop?.onJti ? { onJti: options.dpop.onJti } : {}),
-          };
+        let result: VerifyResult<TokenPayload>;
+        if (isDpop && dpopOrigin === undefined) {
+          result = { ok: false, error: TOKEN_INVALID_DPOP_PROOF('origin_not_configured') };
+        } else {
+          if (isDpop && dpopOrigin !== undefined) {
+            dpop = {
+              proof: headerValue(req, 'dpop'),
+              method: typeof req.method === 'string' ? req.method : '',
+              url: requestUrl(req, dpopOrigin),
+              onJti,
+            };
+          }
+          result = await verifyTokenFn(token, dpop ? { dpop } : undefined);
         }
-
-        let result = await verifyTokenFn(token, dpop ? { dpop } : undefined);
 
         if (!result.ok && isBearer && result.error.code === 'token/invalid_dpop_proof') {
           result = { ok: false, error: TOKEN_INVALID_DPOP_PROOF('scheme_downgrade') };

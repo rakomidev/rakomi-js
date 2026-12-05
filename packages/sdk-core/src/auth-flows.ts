@@ -20,6 +20,7 @@
 import { botChallengeError, type BotChallengeOptions, resolveBotChallengeToken } from './bot-challenge.js';
 import { extractRequestId } from './internal/request-id.js';
 import { networkError } from './oauth/errors.js';
+import { rateLimitedError } from './rate-limit.js';
 import type { HttpClient } from './types/adapters.js';
 import type { OAuthTokenResponse } from './types/auth.js';
 import type { AuthError } from './types/auth-error.js';
@@ -32,7 +33,8 @@ import type { AuthError } from './types/auth-error.js';
  * the server's actual message and mislabels the failure as `REFRESH_FAILED`/`CODE_EXCHANGE_FAILED`
  * even though no session or code exchange is involved in a magic-link/email-OTP/register call.
  */
-function parseAuthEndpointError(status: number, body: { detail?: string; request_id?: string }): AuthError {
+function parseAuthEndpointError(status: number, body: { detail?: string; request_id?: string }, headers?: Headers): AuthError {
+  if (status === 429) return rateLimitedError(body, headers?.get('Retry-After'));
   const challenge = botChallengeError(body);
   if (challenge) return challenge;
   const requestId = extractRequestId(body);
@@ -297,7 +299,7 @@ async function postJson(
   if (!response.ok) {
     let parsed: { detail?: string; request_id?: string } = {};
     try { parsed = (await response.json()) as typeof parsed; } catch { }
-    return { ok: false, error: parseAuthEndpointError(response.status, parsed) };
+    return { ok: false, error: parseAuthEndpointError(response.status, parsed, response.headers) };
   }
   try {
     const data = (await response.json()) as unknown;
@@ -321,7 +323,7 @@ async function postNoContent(http: HttpClient, url: string, clientId: string, bo
   if (!response.ok) {
     let parsed: { detail?: string; request_id?: string } = {};
     try { parsed = (await response.json()) as typeof parsed; } catch { }
-    return { ok: false, error: parseAuthEndpointError(response.status, parsed) };
+    return { ok: false, error: parseAuthEndpointError(response.status, parsed, response.headers) };
   }
   return { ok: true };
 }
@@ -340,7 +342,7 @@ async function postAuthVerify(http: HttpClient, url: string, clientId: string, b
   if (!response.ok) {
     let parsed: { detail?: string; request_id?: string } = {};
     try { parsed = (await response.json()) as typeof parsed; } catch { }
-    return { ok: false, error: parseAuthEndpointError(response.status, parsed) };
+    return { ok: false, error: parseAuthEndpointError(response.status, parsed, response.headers) };
   }
   let data: Record<string, unknown>;
   try {

@@ -1,3 +1,7 @@
+## 0.16.0 — 2026-12-05
+
+- Internal dependency updates.
+
 ## 0.15.0 — 2026-12-04
 
 - `signOut()` now ends the session on the server too, after clearing it in the browser, by the kind of session recorded at sign-in: a hosted-login session's refresh token is revoked (RFC 7009) at the `revocation_endpoint` of the issuer's discovery document, with `client_id` in the body; a first-party session (password, magic link, code, passkey, anonymous) is logged out at `POST /v1/auth/logout` with its access token, since the revocation ends only sessions of the client. A transport failure, a 429 or a 5xx is retried twice, honouring a `Retry-After` up to five seconds. The discovery document must name the configured issuer and https endpoints, or nothing in it is used. A session that cannot be ended (a first-party one with no access token in memory, a stored session without a recorded kind) is reported `not_confirmed`, never `none`.

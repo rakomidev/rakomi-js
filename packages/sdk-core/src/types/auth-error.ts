@@ -56,6 +56,18 @@ export type AuthError =
   | { code: 'SIGN_IN_FAILED'; message: string; requestId?: string }
   | {
       /**
+       * The server answered 429: too many requests for this call (for a sign-in code or link, a new one
+       * cannot be requested yet). `retryAfterMs` is how long to wait: the `Retry-After` header, else the
+       * response body's `details.retryAfter` seconds; absent when the server gave neither. The answer does
+       * not depend on whether the address has an account.
+       */
+      code: 'RATE_LIMITED';
+      message: string;
+      requestId?: string;
+      retryAfterMs?: number;
+    }
+  | {
+      /**
        * The SDK's configuration is wrong. From a first-party refresh: the server refused the
        * publishable key (`invalid_api_key`, `api_key_over_plan_limit`, …); the session is kept and
        * the runtime does not retry the refresh on its own — the next `getToken()`, reconnect or

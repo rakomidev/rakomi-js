@@ -21,6 +21,7 @@ export const es: Translations = {
   'signIn.redirecting': 'Redirigiendo a {provider}...',
   'signIn.configError': 'La autenticación no está configurada para esta aplicación. Contacte con el administrador.',
   'signIn.emailRequired': 'La dirección de correo electrónico es obligatoria.',
+  'signIn.rateLimited': 'Demasiados intentos. Inténtelo de nuevo en {minutes} min.',
   'signIn.interstitial.countdown': 'Redirigiendo a {provider} en {seconds}s...',
   'signIn.interstitial.cancel': 'Elegir otro método',
 

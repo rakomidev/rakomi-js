@@ -17,6 +17,7 @@ export const ga: Translations = {
   'signIn.redirecting': 'Á atreorú chuig {provider}...',
   'signIn.configError': 'Níl fíordheimhniú cumraithe don fheidhmchlár seo. Déan teagmháil leis an riarthóir.',
   'signIn.emailRequired': 'Tá seoladh ríomhphoist ag teastáil.',
+  'signIn.rateLimited': 'An iomarca iarrachtaí. Bain triail eile as i gceann {minutes} nóiméad.',
   'signIn.interstitial.countdown': 'Á atreorú chuig {provider} i gceann {seconds}s...',
   'signIn.interstitial.cancel': 'Roghnaigh modh eile',
 
