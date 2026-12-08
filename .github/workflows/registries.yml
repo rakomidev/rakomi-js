@@ -6,7 +6,7 @@ name: Publish to JSR and Docker Hub
 #     with no dependencies) at the version its jsr.json declares, through JSR's GitHub Actions OIDC
 #     publishing (no stored JSR token). A version JSR already serves is not published again.
 #   - docker-hub: on a cli/v<version> tag, Docker Hub `rakomi/rakomi:<version>` and `:latest`, the image of
-#     .github/docker/rakomi/Dockerfile (a digest-pinned node:22-alpine running that version of the `rakomi`
+#     .github/docker/rakomi/Dockerfile (a digest-pinned node:24-alpine running that version of the `rakomi`
 #     CLI from npm as the non-root `node` user), once npm serves that version. Pushed with the Docker Hub
 #     access token DOCKERHUB_TOKEN (environment secret) of the account `rakomi`, with build provenance and an
 #     SBOM attached; the pushed digest is read back.
@@ -42,7 +42,7 @@ jobs:
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 22
+          node-version: 24
           package-manager-cache: false
 
       - name: Assert the tag commit is the reviewed head merged into the default branch
@@ -108,7 +108,7 @@ jobs:
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 22
+          node-version: 24
           package-manager-cache: false
 
       - name: Assert the tag commit is the reviewed head merged into the default branch
