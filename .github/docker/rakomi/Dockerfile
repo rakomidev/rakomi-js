@@ -1,6 +1,6 @@
 # Docker Hub rakomi/rakomi: the published `rakomi` CLI (npm) on Node.js 22, run as the unprivileged `node` user.
 # Built by .github/workflows/registries.yml on a cli/v<version> release tag, after npm serves that version.
-FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
+FROM node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54
 
 ARG RAKOMI_VERSION
 RUN test -n "${RAKOMI_VERSION}" \
