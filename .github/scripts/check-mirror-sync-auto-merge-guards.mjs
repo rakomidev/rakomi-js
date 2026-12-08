@@ -6,7 +6,7 @@ export class GuardInputError extends Error {}
 
 export const REQUIRED_AUTHOR = 'rakomi-mirror-sync[bot]'
 
-export const HEAD_REF_RE = /^chore\/sync-github-[0-9a-f]{7}$/
+export const HEAD_REF_RE = /^chore\/sync-github$/
 
 export const SUFFICIENT_REVIEWER_PERMISSIONS = Object.freeze(['admin', 'maintain'])
 
