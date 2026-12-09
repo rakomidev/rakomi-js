@@ -12,17 +12,20 @@
  * - POST /v1/auth/verify-email
  * - POST /v1/auth/resend-verification
  *
- * Both magic-link and email-otp verify endpoints can return either a token bundle
- * directly or an OAuth `code` to be exchanged via `/oauth/token`. Callers normalise
+ * Both magic-link and email-otp verify endpoints can return a token bundle directly, an MFA
+ * challenge (`next_step: 'mfa_verify'` + `mfa_challenge_token`) or an OAuth
+ * `authorization_code` to be exchanged via `/oauth/token`. Callers normalise
  * via the discriminated `MagicLinkVerifyResult` / `EmailOtpVerifyResult` shapes.
  */
 
 import { botChallengeError, type BotChallengeOptions, resolveBotChallengeToken } from './bot-challenge.js';
 import { extractRequestId } from './internal/request-id.js';
+import { decodeUser } from './jwt-decode.js';
 import { networkError } from './oauth/errors.js';
+import { base64url } from './oauth/pkce.js';
 import { rateLimitedError } from './rate-limit.js';
-import type { HttpClient } from './types/adapters.js';
-import type { OAuthTokenResponse } from './types/auth.js';
+import type { CryptoProvider, HttpClient } from './types/adapters.js';
+import type { OAuthTokenResponse, UserResource } from './types/auth.js';
 import type { AuthError } from './types/auth-error.js';
 
 /**
@@ -46,14 +49,89 @@ export interface RequestMagicLinkInput {
   baseUrl: string;
   clientId: string;
   email: string;
+  /** CSPRNG and SHA-256 for the device secret that binds the link to this device. */
+  crypto: CryptoProvider;
 }
 
 export type RequestResult =
   | { ok: true }
   | { ok: false; error: AuthError };
 
-export async function requestMagicLink(input: RequestMagicLinkInput): Promise<RequestResult> {
-  return postNoContent(input.http, `${input.baseUrl}/v1/auth/magic-link`, input.clientId, { email: input.email });
+/**
+ * The record of a magic link this device asked for. Keep it from {@link requestMagicLink} until the
+ * link is verified, and pass it to {@link verifyMagicLink}: a link this device never asked for is refused, so a link
+ * sent by someone else cannot sign the user in to that sender's account. It holds the device secret
+ * the server checks the link against: keep the secret only on this device and never in clear text in
+ * storage another script can read (web storage, plain files) — keep it in memory, in the platform's
+ * secure storage (Keychain, Keystore), or derive it again at verify from a non-extractable key (see
+ * {@link magicLinkDeviceBinding}). Forget it once the link is used.
+ */
+export interface MagicLinkPendingRequest {
+  /** The address the link was requested for, trimmed, NFC-normalised and lower-cased. */
+  readonly email: string;
+  /** When the link was requested (milliseconds since the epoch). */
+  readonly requestedAt: number;
+  /**
+   * The device secret (32 random bytes, base64url) whose SHA-256 the request sent as
+   * `device_binding`. The server completes the link only for a verify that presents it.
+   */
+  readonly deviceSecret: string;
+}
+
+/** The shape of a device secret and of its `device_binding`: 43 base64url characters. */
+const MAGIC_LINK_DEVICE_VALUE = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * The `device_binding` of a device secret: the base64url SHA-256 of the secret's ASCII text (the
+ * PKCE S256 transform, RFC 7636 §4.2). Use it when the secret is derived on the device rather than
+ * drawn at random, for example from a non-extractable key; the secret must be 43 base64url
+ * characters (32 bytes).
+ */
+export async function magicLinkDeviceBinding(crypto: CryptoProvider, deviceSecret: string): Promise<string> {
+  if (!MAGIC_LINK_DEVICE_VALUE.test(deviceSecret)) {
+    throw new Error('A magic-link device secret must be 43 base64url characters (32 bytes).');
+  }
+  const ascii = new Uint8Array(deviceSecret.length);
+  for (let i = 0; i < deviceSecret.length; i++) ascii[i] = deviceSecret.charCodeAt(i);
+  return base64url(await crypto.digestSha256(ascii));
+}
+
+/**
+ * A fresh device secret for one magic-link request (32 bytes from the CSPRNG, base64url) and its
+ * `device_binding` ({@link magicLinkDeviceBinding}).
+ */
+export async function createMagicLinkDeviceBinding(crypto: CryptoProvider): Promise<{ deviceSecret: string; deviceBinding: string }> {
+  const bytes = await crypto.getRandomBytes(32);
+  if (bytes.length !== 32) {
+    throw new Error('CryptoProvider.getRandomBytes returned wrong length (expected 32).');
+  }
+  const deviceSecret = base64url(bytes);
+  return { deviceSecret, deviceBinding: await magicLinkDeviceBinding(crypto, deviceSecret) };
+}
+
+/** A pending request older than this is refused; ask for a new link. */
+export const MAGIC_LINK_PENDING_MAX_AGE_MS = 15 * 60 * 1000;
+
+export type RequestMagicLinkResult =
+  | { ok: true; pending: MagicLinkPendingRequest }
+  | { ok: false; error: AuthError };
+
+export function normalizeMagicLinkEmail(email: string): string {
+  return email.normalize('NFC').trim().toLowerCase();
+}
+
+/**
+ * Asks for a magic link bound to this device: a fresh device secret is generated, its hash goes with
+ * the request (`device_binding`), and the secret comes back in `pending` for {@link verifyMagicLink}.
+ */
+export async function requestMagicLink(input: RequestMagicLinkInput): Promise<RequestMagicLinkResult> {
+  const { deviceSecret, deviceBinding } = await createMagicLinkDeviceBinding(input.crypto);
+  const result = await postNoContent(input.http, `${input.baseUrl}/v1/auth/magic-link`, input.clientId, {
+    email: input.email,
+    device_binding: deviceBinding,
+  });
+  if (!result.ok) return result;
+  return { ok: true, pending: { email: normalizeMagicLinkEmail(input.email), requestedAt: Date.now(), deviceSecret } };
 }
 
 export interface VerifyMagicLinkInput {
@@ -61,16 +139,147 @@ export interface VerifyMagicLinkInput {
   baseUrl: string;
   clientId: string;
   token: string;
+  /** The record {@link requestMagicLink} returned on this device; `null` when it asked for no link. */
+  pending: MagicLinkPendingRequest | null;
+  /** The id of the user signed in on this device, if any. */
+  signedInUserId?: string | null;
+  /**
+   * Asked when the link signs in a different account than the one signed in on this device. Resolve
+   * `true` to switch accounts; without it, or on `false`, the link is refused.
+   */
+  confirmAccountSwitch?: (to: UserResource) => boolean | Promise<boolean>;
 }
 
+function magicLinkRefused(
+  reason: 'not_requested' | 'request_expired' | 'other_account' | 'account_switch_declined',
+  message: string,
+): { ok: false; error: AuthError } {
+  return { ok: false, error: { code: 'MAGIC_LINK_REFUSED', reason, message } };
+}
+
+/**
+ * Why a magic link must not be verified on this device before it is sent to the server, or `null`
+ * when it may be.
+ */
+export function magicLinkRequestRefusal(pending: MagicLinkPendingRequest | null, now = Date.now()): { ok: false; error: AuthError } | null {
+  if (!pending || typeof pending.deviceSecret !== 'string' || !MAGIC_LINK_DEVICE_VALUE.test(pending.deviceSecret)) {
+    return magicLinkRefused('not_requested', 'This device did not ask for a sign-in link. Ask for a new link.');
+  }
+  const age = now - pending.requestedAt;
+  if (!(age >= 0 && age <= MAGIC_LINK_PENDING_MAX_AGE_MS)) {
+    return magicLinkRefused('request_expired', 'The sign-in link request on this device has expired. Ask for a new link.');
+  }
+  return null;
+}
+
+/**
+ * Why the session a magic link produced must not be kept, or `null` when it may be: it is for
+ * another address than the one requested, or it would replace a different signed-in account without
+ * the app's confirmation.
+ */
+async function magicLinkAccountRefusal(input: {
+  accessToken: string;
+  pending: MagicLinkPendingRequest;
+  signedInUserId?: string | null;
+  confirmAccountSwitch?: (to: UserResource) => boolean | Promise<boolean>;
+}): Promise<{ ok: false; error: AuthError } | null> {
+  const user = decodeUser(input.accessToken);
+  if (!user || normalizeMagicLinkEmail(user.email) !== input.pending.email) {
+    return magicLinkRefused('other_account', 'The sign-in link is for a different account than the one requested on this device.');
+  }
+  if (input.signedInUserId && input.signedInUserId !== user.id) {
+    const confirmed = input.confirmAccountSwitch ? await input.confirmAccountSwitch(user) : false;
+    if (confirmed !== true) {
+      return magicLinkRefused('account_switch_declined', 'The sign-in link is for a different account than the one signed in.');
+    }
+  }
+  return null;
+}
+
+/** Ends a first-party session the SDK refused to keep (`POST /v1/auth/logout`); best effort. */
+async function endRefusedSession(http: HttpClient, baseUrl: string, accessToken: string): Promise<void> {
+  try {
+    await http.fetch(`${baseUrl}/v1/auth/logout`, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}` } });
+  } catch {
+  }
+}
+
+/**
+ * What a session produced by a magic link (directly, or after its second factor) is checked against
+ * before it is kept: the record of the request on this device, the signed-in user, and the app's
+ * answer to an account switch.
+ */
+export interface MagicLinkSessionCheck {
+  baseUrl: string;
+  pending: MagicLinkPendingRequest;
+  signedInUserId?: string | null;
+  confirmAccountSwitch?: (to: UserResource) => boolean | Promise<boolean>;
+}
+
+/**
+ * Checks the session a magic link produced ({@link MagicLinkSessionCheck}); on a refusal ends that
+ * session (`POST /v1/auth/logout` with its access token) and returns the `MAGIC_LINK_REFUSED` error,
+ * otherwise `null`.
+ */
+export async function checkMagicLinkSession(
+  http: HttpClient,
+  accessToken: string,
+  check: MagicLinkSessionCheck,
+): Promise<{ ok: false; error: AuthError } | null> {
+  const refusal = await magicLinkAccountRefusal({
+    accessToken,
+    pending: check.pending,
+    signedInUserId: check.signedInUserId,
+    confirmAccountSwitch: check.confirmAccountSwitch,
+  });
+  if (refusal) await endRefusedSession(http, check.baseUrl, accessToken);
+  return refusal;
+}
+
+/**
+ * `mfa`: the account has a second factor — verify it with the challenge token. From a magic link it
+ * carries `magicLink`, the request record: pass it to `verifyTotp` so the account is checked after
+ * the second factor too.
+ * `linkResent` (magic link only): the link was opened by an automated mail scanner, so it was not
+ * used for sign-in and a new link was e-mailed — not an error; tell the user to check their inbox.
+ */
 export type VerifyResult =
   | { ok: true; tokens: OAuthTokenResponse }
   | { ok: true; oauthCode: string; redirectUri: string; codeVerifier?: string }
   | { ok: false; error: AuthError }
-  | { ok: false; mfa: { challengeToken: string; expiresIn: number; requiredAcr?: string } };
+  | { ok: false; mfa: { challengeToken: string; expiresIn: number; magicLink?: MagicLinkPendingRequest } }
+  | { ok: false; linkResent: true };
 
+/**
+ * Verifies a magic link — only when this device asked for it ({@link MagicLinkPendingRequest}), only
+ * for the address it was asked for, and never replacing a different signed-in account unless
+ * `confirmAccountSwitch` agrees. A refusal is an `AuthError` with code `MAGIC_LINK_REFUSED`; a
+ * session refused after the server created it is ended.
+ */
 export async function verifyMagicLink(input: VerifyMagicLinkInput): Promise<VerifyResult> {
-  return postAuthVerify(input.http, `${input.baseUrl}/v1/auth/magic-link/verify`, input.clientId, { token: input.token });
+  const pending = input.pending;
+  const early = magicLinkRequestRefusal(pending);
+  if (early || !pending) return early ?? magicLinkRefused('not_requested', 'This device did not ask for a sign-in link.');
+  const result = await postAuthVerify(input.http, `${input.baseUrl}/v1/auth/magic-link/verify`, input.clientId, {
+    token: input.token,
+    device_secret: pending.deviceSecret,
+  });
+  if (result.ok && 'oauthCode' in result) {
+    return magicLinkRefused('not_requested', 'This device did not ask for this sign-in link.');
+  }
+  if (!result.ok && 'mfa' in result) {
+    return { ok: false, mfa: { ...result.mfa, magicLink: pending } };
+  }
+  if (result.ok && 'tokens' in result) {
+    const refusal = await checkMagicLinkSession(input.http, result.tokens.access_token, {
+      baseUrl: input.baseUrl,
+      pending,
+      signedInUserId: input.signedInUserId,
+      confirmAccountSwitch: input.confirmAccountSwitch,
+    });
+    if (refusal) return refusal;
+  }
+  return result;
 }
 
 export interface RequestEmailOtpInput {
@@ -165,14 +374,14 @@ export async function signInWithPassword(input: SignInWithPasswordInput): Promis
   });
   if (!result.ok) return result;
   const data = result.data;
-  if (data['next_step'] === 'mfa_challenge') {
+  if (data['next_step'] === 'mfa_verify') {
     const challengeToken = data['mfa_challenge_token'];
     if (typeof challengeToken !== 'string' || challengeToken.length === 0) {
       return { ok: false, error: { code: 'SIGN_IN_FAILED', message: 'MFA challenge token missing from response' } };
     }
     return {
       ok: false,
-      mfa: { challengeToken, expiresIn: typeof data['mfa_expires_in'] === 'number' ? data['mfa_expires_in'] : 300 },
+      mfa: { challengeToken, expiresIn: typeof data['expires_in'] === 'number' ? data['expires_in'] : 300 },
     };
   }
   if (data['next_step'] === 'mfa_setup_required') {
@@ -350,21 +559,32 @@ async function postAuthVerify(http: HttpClient, url: string, clientId: string, b
   } catch {
     return { ok: false, error: { code: 'SIGN_IN_FAILED', message: 'verify response not JSON' } };
   }
-  if (typeof data['access_token'] === 'string' && typeof data['expires_in'] === 'number') {
-    return { ok: true, tokens: data as unknown as OAuthTokenResponse };
-  }
-  if (typeof data['challenge_token'] === 'string') {
+  if (data['next_step'] === 'mfa_verify') {
+    const challengeToken = data['mfa_challenge_token'];
+    if (typeof challengeToken !== 'string' || challengeToken.length === 0) {
+      return { ok: false, error: { code: 'SIGN_IN_FAILED', message: 'MFA challenge token missing from verify response' } };
+    }
     return {
       ok: false,
       mfa: {
-        challengeToken: data['challenge_token'] as string,
-        expiresIn: typeof data['expires_in'] === 'number' ? (data['expires_in'] as number) : 300,
-        requiredAcr: typeof data['required_acr'] === 'string' ? (data['required_acr'] as string) : undefined,
+        challengeToken,
+        expiresIn: typeof data['expires_in'] === 'number' ? data['expires_in'] : 300,
       },
     };
   }
-  if (typeof data['code'] === 'string' && typeof data['redirect_uri'] === 'string') {
-    return { ok: true, oauthCode: data['code'] as string, redirectUri: data['redirect_uri'] as string };
+  if (data['next_step'] === 'link_resent') {
+    return { ok: false, linkResent: true };
+  }
+  if (data['next_step'] === 'oauth_code') {
+    const code = data['authorization_code'];
+    const redirectUri = data['redirect_uri'];
+    if (typeof code === 'string' && code.length > 0 && typeof redirectUri === 'string') {
+      return { ok: true, oauthCode: code, redirectUri };
+    }
+    return { ok: false, error: { code: 'SIGN_IN_FAILED', message: 'authorization code missing from verify response' } };
+  }
+  if (typeof data['access_token'] === 'string' && typeof data['expires_in'] === 'number') {
+    return { ok: true, tokens: data as unknown as OAuthTokenResponse };
   }
   return { ok: false, error: { code: 'SIGN_IN_FAILED', message: 'verify response did not match any expected shape' } };
 }

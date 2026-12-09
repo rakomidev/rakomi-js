@@ -4,8 +4,10 @@
  *
  * A browser that is not ephemeral keeps the hosted login's cookie: revoking the refresh token ends the
  * app's session, but the next browser sign-in would complete without a prompt. Sign-out then opens
- * the issuer's `end_session_endpoint` in the same browser session, with `id_token_hint`, `client_id`,
- * `post_logout_redirect_uri` and a fresh `state`.
+ * the issuer's `end_session_endpoint` in the same browser session, with `client_id`, `id_token_hint` (when the
+ * session holds an ID token), `post_logout_redirect_uri` and a fresh `state`. Without an ID token (a refresh that
+ * returned none, a session stored before one was kept) `client_id` alone names the client whose registered
+ * post-logout URI the server returns to (OpenID Connect RP-Initiated Logout 1.0 §2).
  */
 
 import { type AuthError, base64url, timingSafeStringEqual } from '@rakomi/sdk-core';
@@ -28,7 +30,7 @@ export interface SignOutResult {
    * The browser login. `ended`: the logout page returned to the app with the `state` sent.
    * `not_requested`: `endBrowserSession: false`. `not_needed`: the sign-in browser was ephemeral.
    * `not_ended`: the browser may still remember the user; `browserReason` says why
-   * (`id_token_missing`, `redirect_uri_https_unsupported_os`, `discovery_unavailable`,
+   * (`redirect_uri_https_unsupported_os`, `discovery_unavailable`,
    * `end_session_endpoint_missing`, `cancelled`, `timed_out` or `callback_mismatch`).
    */
   browserSession: 'ended' | 'not_requested' | 'not_needed' | 'not_ended';
@@ -44,7 +46,8 @@ export interface SignOutOptions {
 export interface EndBrowserLoginInput {
   adapter: NativeAuthAdapter;
   endSessionEndpoint: string;
-  idToken: string;
+  /** `null`: no ID token is kept; the logout page is opened without `id_token_hint`. */
+  idToken: string | null;
   clientId: string;
   postLogoutRedirectUri: string;
   timeoutMs: number;
@@ -61,7 +64,7 @@ export async function endBrowserLogin(input: EndBrowserLoginInput): Promise<stri
   }
   const state = base64url(await adapter.crypto.getRandomBytes(32));
   const url = new URL(input.endSessionEndpoint);
-  url.searchParams.set('id_token_hint', input.idToken);
+  if (input.idToken !== null) url.searchParams.set('id_token_hint', input.idToken);
   url.searchParams.set('client_id', input.clientId);
   url.searchParams.set('post_logout_redirect_uri', input.postLogoutRedirectUri);
   url.searchParams.set('state', state);

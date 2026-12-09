@@ -1,6 +1,30 @@
 
 export const RAKOMI_PLATFORM_ISSUER = 'https://api.rakomi.com';
 
+export const RATE_LIMIT_ERRORS = {
+  /** A per-IP, per-user or per-resource request budget is spent. Honour `Retry-After`. */
+  TOO_MANY_REQUESTS: 'ratelimit/too_many_requests',
+  /**
+   * A sign-in code was requested for the same address or phone number moments ago and the resend
+   * cooldown has not run out: no new code is sent. Any code already sent stays valid; honour
+   * `Retry-After` before asking for a new one. Answered alike whether or not an account has the
+   * address.
+   */
+  RESEND_COOLDOWN: 'ratelimit/resend_cooldown',
+  /** The calling agent's own request budget is spent. Honour `Retry-After`. */
+  AGENT_EXCEEDED: 'ratelimit/agent_exceeded',
+  /** Too many phone-verification codes requested for this number or account. */
+  PHONE_VERIFY: 'ratelimit/phone_verify',
+  /** Too many test SMS messages sent from the dashboard. */
+  SMS_CANARY_LIMIT: 'ratelimit/sms_canary_limit',
+  /** The tenant's monthly SMS quota is used up. */
+  SMS_QUOTA_EXHAUSTED: 'ratelimit/sms_quota_exhausted',
+  /** The platform-wide daily one-time-code budget is used up. */
+  SYSTEM_DAILY_LIMIT: 'ratelimit/system_daily_limit',
+  /** The tenant's daily one-time-code budget is used up. */
+  TENANT_DAILY_LIMIT: 'ratelimit/tenant_daily_limit',
+} as const;
+
 export const GA_LOCALES = [
   'en',
   'pl',

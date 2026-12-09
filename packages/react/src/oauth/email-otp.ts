@@ -103,7 +103,7 @@ export async function verifyEmailOtpCode(options: {
 
   const r = json as Record<string, unknown>;
 
-  if (r['next_step'] === 'mfa_challenge') {
+  if (r['next_step'] === 'mfa_verify') {
     const challengeToken = typeof r['mfa_challenge_token'] === 'string' ? r['mfa_challenge_token'] : '';
     if (!challengeToken) {
       return { ok: false, error: { code: 'NETWORK_ERROR' as const, message: 'Missing MFA challenge token in OTP verify response' } };
@@ -112,7 +112,7 @@ export async function verifyEmailOtpCode(options: {
       ok: true,
       nextStep: 'mfa_challenge',
       challengeToken,
-      expiresIn: typeof r['mfa_expires_in'] === 'number' ? r['mfa_expires_in'] : 300,
+      expiresIn: typeof r['expires_in'] === 'number' ? r['expires_in'] : 300,
     };
   }
 

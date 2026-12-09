@@ -6,7 +6,7 @@
  * request body field is `mfa_challenge_token` (not `challenge_token`).
  */
 
-import { extractRequestId } from '@rakomi/sdk-core';
+import { checkMagicLinkSession, extractRequestId, type MagicLinkSessionCheck } from '@rakomi/sdk-core';
 
 import { normalizeNetworkError,sdkFetch } from '../lib/fetch-client.js';
 import type { AuthError, OAuthTokenResponse } from '../types.js';
@@ -25,6 +25,12 @@ export async function verifyMfaLogin(options: {
   challengeToken: string;
   code: string;
   signal?: AbortSignal;
+  /**
+   * The challenge came from a magic link: its request record (`magicLink` of the verify result) with
+   * the signed-in user. The session is kept only for the address the link was asked for, and never
+   * replaces a different signed-in account without `confirmAccountSwitch` (`MAGIC_LINK_REFUSED`).
+   */
+  magicLink?: MagicLinkSessionCheck;
 }): Promise<MfaVerifyResult> {
   const { baseUrl, apiKey, challengeToken, code, signal } = options;
 
@@ -62,6 +68,11 @@ export async function verifyMfaLogin(options: {
     typeof r['token_type'] !== 'string'
   ) {
     return { ok: false, error: { code: 'NETWORK_ERROR' as const, message: 'Invalid MFA verify response shape' } };
+  }
+
+  if (options.magicLink) {
+    const refusal = await checkMagicLinkSession({ fetch: sdkFetch }, r['access_token'], options.magicLink);
+    if (refusal) return refusal;
   }
 
   const data: OAuthTokenResponse = {

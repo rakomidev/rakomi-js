@@ -1,3 +1,5 @@
+import type { MagicLinkPendingRequest } from '@rakomi/sdk-core';
+
 import type { Locale, Translations } from '../../i18n/types.js';
 
 export type SignInStep =
@@ -19,6 +21,8 @@ export interface SignInState {
   activeMethod: string | null;
   challengeToken: string;
   mfaExpiresIn: number;
+  /** Set when the challenge came from a magic link: its request record, checked after the second factor. */
+  mfaMagicLink: MagicLinkPendingRequest | null;
   mfaAttempts: number;
   mfaUseRecovery: boolean;
   error: string | null;
@@ -38,7 +42,7 @@ export type SignInAction =
   | { type: 'SET_ACTIVE_METHOD'; activeMethod: string }
   | { type: 'SET_ERROR'; error: string | null }
   | { type: 'SET_LOADING'; loading: boolean }
-  | { type: 'SET_MFA'; challengeToken: string; expiresIn: number }
+  | { type: 'SET_MFA'; challengeToken: string; expiresIn: number; magicLink?: MagicLinkPendingRequest }
   | { type: 'INCREMENT_MFA_ATTEMPTS' }
   | { type: 'RESET_MFA_ATTEMPTS' }
   | { type: 'TOGGLE_MFA_RECOVERY' }

@@ -16,7 +16,8 @@ import { generatePkce } from '@rakomi/sdk-core';
 
 export type { PkceChallenge };
 
-const webCryptoProvider: CryptoProvider = {
+/** Web Crypto behind the SDK core's `CryptoProvider` seam (PKCE, the magic-link device secret). */
+export const webCryptoProvider: CryptoProvider = {
   getRandomBytes: async (length) => {
     if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
       throw new Error(

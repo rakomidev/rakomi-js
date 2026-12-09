@@ -90,7 +90,7 @@ const PAGE_STYLE = `
   }
 `;
 
-const SUCCESS_PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>rakomi login</title><style>${PAGE_STYLE}</style></head>
+const SUCCESS_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>rakomi login</title><style>${PAGE_STYLE}</style></head>
 <body><main class="card">
 <p class="wordmark">rakomi</p>
 <div class="icon success" aria-hidden="true">&#10003;</div>
@@ -99,7 +99,7 @@ const SUCCESS_PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>ra
 </main></body></html>`;
 
 const ERROR_PAGE = (message: string): string =>
-  `<!doctype html><html><head><meta charset="utf-8"><title>rakomi login</title><style>${PAGE_STYLE}</style></head>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>rakomi login</title><style>${PAGE_STYLE}</style></head>
 <body><main class="card">
 <p class="wordmark">rakomi</p>
 <div class="icon error" aria-hidden="true">&#10005;</div>

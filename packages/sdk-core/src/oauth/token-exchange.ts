@@ -47,6 +47,12 @@ export type TokenExchangeResult =
        * `invalid_refresh_token`. Additive optional field.
        */
       dpopProofRejected?: boolean;
+      /**
+       * The refresh token a 2xx refresh answer carried when the answer is otherwise unusable (no
+       * `access_token` or `expires_in`): the server rotated to it, so the runtime ends it (RFC 7009
+       * revocation) once the session is cleared. Unset when the body could not be read at all.
+       */
+      unusableAnswerRefreshToken?: string;
     };
 
 export async function exchangeAuthCode(input: ExchangeAuthCodeInput): Promise<TokenExchangeResult> {
@@ -192,7 +198,12 @@ export async function refreshAccessToken(input: {
   try {
     const tokens = (await response.json()) as OAuthTokenResponse | null;
     if (typeof tokens?.access_token !== 'string' || typeof tokens.expires_in !== 'number') {
-      return { ok: false, error: unreadableRefreshResponseError(response.status, 'malformed token response') };
+      const rotated: unknown = typeof tokens === 'object' && tokens !== null ? (tokens as { refresh_token?: unknown }).refresh_token : undefined;
+      return {
+        ok: false,
+        error: unreadableRefreshResponseError(response.status, 'malformed token response'),
+        ...(typeof rotated === 'string' && rotated !== '' ? { unusableAnswerRefreshToken: rotated } : {}),
+      };
     }
     return { ok: true, tokens };
   } catch {

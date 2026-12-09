@@ -317,9 +317,10 @@ function parseCallback(callbackUrl: string, expectedRedirectUri: string, expecte
   return { ok: true, code, state };
 }
 
-/** RFC 9207 §2.4: simple string comparison; one trailing slash is not a different issuer. */
+/**
+ * RFC 9207 §2.4 / RFC 8414 §3.3: simple string comparison, no normalisation — a trailing slash
+ * names another issuer.
+ */
 function sameIssuer(returned: string, expected: string): boolean {
-  const expectedTrimmed = expected.trim();
-  if (expectedTrimmed === '') return false;
-  return returned.replace(/\/$/, '') === expectedTrimmed.replace(/\/$/, '');
+  return expected !== '' && returned === expected;
 }

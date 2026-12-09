@@ -1,3 +1,7 @@
+## 0.3.0 — 2026-12-09
+
+- Breaking: the minimum Node.js version is now 24 (`engines.node` is `>=24`; before it was `>=20` for `@rakomi/node`, `>=22` for `create-rakomi-app` and unset for the others). Rakomi's own runtime and test suites run on Node 24. Upgrade Node before updating these packages.
+
 ## 0.2.3 — 2026-12-04
 
 - Every template takes the issuer: `react` writes `VITE_RAKOMI_ISSUER`, and `nextjs` writes `NEXT_PUBLIC_RAKOMI_ISSUER` for the browser next to `RAKOMI_ISSUER` for the server. `<RakomiProvider>` of `@rakomi/react` requires it.

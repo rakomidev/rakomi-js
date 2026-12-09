@@ -65,6 +65,13 @@ export type AuthError =
       message: string;
       requestId?: string;
       retryAfterMs?: number;
+      /**
+       * `'resend_cooldown'` when a sign-in code was requested for the same address or number moments ago
+       * (server code `ratelimit/resend_cooldown`): no new code was sent and the one already sent stays valid,
+       * so ask the user to enter it; `retryAfterMs` is the time left before a new one can be requested.
+       * Absent for any other 429.
+       */
+      reason?: 'resend_cooldown';
     }
   | {
       /**
@@ -80,6 +87,18 @@ export type AuthError =
       status?: number;
       /** The error code the server sent (`invalid_api_key`, …), when it sent one. */
       oauthError?: string;
+    }
+  | {
+      /**
+       * A magic link was not used to sign in: `not_requested` — this device did not ask for it;
+       * `request_expired` — it asked too long ago; `other_account` — the link is for another
+       * address than the one asked for; `account_switch_declined` — it would replace a different
+       * signed-in account and the app did not confirm. Ask for a new link.
+       */
+      code: 'MAGIC_LINK_REFUSED';
+      reason: 'not_requested' | 'request_expired' | 'other_account' | 'account_switch_declined';
+      message: string;
+      requestId?: string;
     }
   | { code: 'NETWORK_ERROR'; message: string; requestId?: string }
   | { code: 'PROVIDER_ERROR'; message: string; requestId?: string }

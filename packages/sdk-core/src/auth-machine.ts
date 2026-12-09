@@ -21,7 +21,6 @@ export interface MachineSnapshot {
   error: AuthError | null;
   /** Set when state === 'awaiting_mfa'; opaque server token. */
   challengeToken?: string;
-  challengeAcr?: string;
 }
 
 export type MachineAction =
@@ -30,7 +29,7 @@ export type MachineAction =
   | { type: 'RESTORE_FAILED'; error?: AuthError }
   | { type: 'SIGN_IN_START' }
   | { type: 'SIGN_IN_SUCCESS'; user: UserResource; session: SessionResource }
-  | { type: 'MFA_REQUIRED'; challengeToken: string; expiresIn: number; requiredAcr?: string }
+  | { type: 'MFA_REQUIRED'; challengeToken: string; expiresIn: number }
   | { type: 'MFA_VERIFIED'; user: UserResource; session: SessionResource }
   | { type: 'SIGN_IN_FAILED'; error: AuthError }
   | { type: 'REFRESH_START' }
@@ -66,7 +65,6 @@ export function reduce(snapshot: MachineSnapshot, action: MachineAction): Machin
         ...snapshot,
         state: 'awaiting_mfa',
         challengeToken: action.challengeToken,
-        challengeAcr: action.requiredAcr,
         error: null,
       };
     case 'SIGN_IN_FAILED':

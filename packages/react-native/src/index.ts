@@ -104,7 +104,7 @@ export {
   verifyWebhook,
 } from './internal/webhook-verify.js';
 
-export type { SignInSubmitResult } from './internal/token-runtime.js';
+export type { SignInSubmitResult, VerifyAccessTokenResult } from './internal/token-runtime.js';
 export type { SignOutOptions, SignOutResult } from './oauth/end-session.js';
 export type { SocialSignInOutcome, StartSocialSignInInput } from './oauth/social-auth.js';
 export { startSocialSignIn } from './oauth/social-auth.js';
@@ -120,6 +120,7 @@ export type {
 } from './hooks/use-passkeys.js';
 export { usePasskeys } from './hooks/use-passkeys.js';
 export { useSubmitOAuthTokens } from './hooks/use-submit-oauth-tokens.js';
+export { useVerifyAccessToken } from './hooks/use-verify-access-token.js';
 
 export type {
   UseEmailOtpResult,
@@ -129,6 +130,7 @@ export type {
   UsePasswordSignInResult,
   UseRegisterResult,
   UseVerifyEmailResult,
+  VerifyMagicLinkOptions,
 } from './hooks/use-auth-flows.js';
 export { useEmailOtp, useForgotPassword, useMagicLink, useMfa, usePasswordSignIn, useRegister, useVerifyEmail } from './hooks/use-auth-flows.js';
 

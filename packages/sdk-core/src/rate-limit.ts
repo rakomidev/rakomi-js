@@ -5,8 +5,11 @@
  * of seconds until a new request is accepted, plus a `Retry-After` header with the same value. The
  * header is read first; the body field is the source when the header is unreadable (for example a
  * cross-origin response that does not expose it). When neither is present `retryAfterMs` is absent —
- * the SDK never invents a backoff.
+ * the SDK never invents a backoff. A 429 with code `ratelimit/resend_cooldown` (a sign-in code was requested for the
+ * same address moments ago; the one sent stays valid) carries `reason: 'resend_cooldown'`.
  */
+
+import { RATE_LIMIT_ERRORS } from './_inlined-symbols.js';
 
 import { extractRequestId } from './internal/request-id.js';
 import { parseRetryAfterMs } from './passkeys/errors.js';
@@ -26,10 +29,12 @@ export function rateLimitedError(
   const retryAfterMs = parseRetryAfterMs(retryAfterHeader, now) ?? fromBody;
   const message = typeof b['detail'] === 'string' ? b['detail'] : 'Too many requests. Try again later.';
   const requestId = extractRequestId(body);
+  const resendCooldown = b['code'] === RATE_LIMIT_ERRORS.RESEND_COOLDOWN;
   return {
     code: 'RATE_LIMITED',
     message,
     ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
     ...(requestId ? { requestId } : {}),
+    ...(resendCooldown ? { reason: 'resend_cooldown' as const } : {}),
   };
 }

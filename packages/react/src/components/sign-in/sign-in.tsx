@@ -36,12 +36,16 @@ function setSessionItem(key: string, value: string): void {
   try { window.sessionStorage.setItem(key, value); } catch { }
 }
 
+/** The API just e-mailed a new link on a scanner open; hold the resend button for the same default cooldown `sendMagicLink` assumes. */
+const LINK_RESENT_COOLDOWN_SECONDS = 60;
+
 const initialState: SignInState = {
   step: 'idle',
   email: '',
   activeMethod: null,
   challengeToken: '',
   mfaExpiresIn: 0,
+  mfaMagicLink: null,
   mfaAttempts: 0,
   mfaUseRecovery: false,
   error: null,
@@ -67,7 +71,7 @@ function reducer(state: SignInState, action: SignInAction): SignInState {
     case 'SET_LOADING':
       return { ...state, loading: action.loading };
     case 'SET_MFA':
-      return { ...state, step: 'mfa_required', challengeToken: action.challengeToken, mfaExpiresIn: action.expiresIn, mfaAttempts: 0 };
+      return { ...state, step: 'mfa_required', challengeToken: action.challengeToken, mfaExpiresIn: action.expiresIn, mfaMagicLink: action.magicLink ?? null, mfaAttempts: 0 };
     case 'INCREMENT_MFA_ATTEMPTS':
       return { ...state, mfaAttempts: state.mfaAttempts + 1 };
     case 'RESET_MFA_ATTEMPTS':
@@ -200,12 +204,15 @@ function SignInInner(props: SignInProps): React.ReactElement {
   }, [initialValues?.email]);
 
   const urlInitStarted = useRef(false);
+  const urlVerifyAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => urlVerifyAbort.current?.abort(), []);
   useEffect(() => {
     if (typeof window === 'undefined' || urlInitStarted.current) return;
-    urlInitStarted.current = true;
     const url = new URL(window.location.href);
     const token = url.searchParams.get('token');
     const action = url.searchParams.get('action');
+    if (action === 'magic_link_verify' && !auth.isLoaded) return;
+    urlInitStarted.current = true;
 
     if (token && token.length > 0 && token.length < 256 && action === 'reset_password') {
       resetTokenRef.current = token;
@@ -216,6 +223,7 @@ function SignInInner(props: SignInProps): React.ReactElement {
     if (token && token.length > 0 && token.length < 256 && action === 'magic_link_verify') {
       dispatch({ type: 'SET_LOADING', loading: true });
       const controller = new AbortController();
+      urlVerifyAbort.current = controller;
       const timeoutId = setTimeout(() => controller.abort(), 10_000);
       void (async () => {
         try {
@@ -224,13 +232,19 @@ function SignInInner(props: SignInProps): React.ReactElement {
             token,
             apiKey: internals.clientId,
             signal: controller.signal,
+            signedInUserId: auth.userId ?? null,
           });
           clearTimeout(timeoutId);
           if (controller.signal.aborted) return;
 
           if (result.ok) {
             if ('nextStep' in result && result.nextStep === 'mfa_challenge') {
-              dispatch({ type: 'SET_MFA', challengeToken: result.challengeToken, expiresIn: result.expiresIn });
+              dispatch({ type: 'SET_MFA', challengeToken: result.challengeToken, expiresIn: result.expiresIn, magicLink: result.magicLink });
+            } else if ('nextStep' in result && result.nextStep === 'link_resent') {
+              url.searchParams.delete('token');
+              url.searchParams.delete('action');
+              window.history.replaceState(window.history.state, '', url.toString());
+              dispatch({ type: 'SET_MAGIC_LINK_SENT', resendAfterSeconds: LINK_RESENT_COOLDOWN_SECONDS });
             } else if ('data' in result) {
               await internals.completeSignIn(result.data);
               if (controller.signal.aborted) return;
@@ -247,19 +261,16 @@ function SignInInner(props: SignInProps): React.ReactElement {
             dispatch({ type: 'SET_ERROR', error: tRef.current('error.unknownError') });
           }
         } finally {
+          clearTimeout(timeoutId);
           if (!controller.signal.aborted) {
             dispatch({ type: 'SET_LOADING', loading: false });
           }
         }
       })();
-      return () => {
-        controller.abort();
-        clearTimeout(timeoutId);
-      };
     }
 
     return undefined;
-  }, [internals.baseUrl, internals.clientId]);
+  }, [internals.baseUrl, internals.clientId, auth.isLoaded]);
 
   useEffect(() => {
     if (state.step !== 'mfa_required' || state.mfaExpiresIn <= 0) return;
@@ -551,6 +562,9 @@ function SignInInner(props: SignInProps): React.ReactElement {
         apiKey: internals.clientId,
         challengeToken: state.challengeToken,
         code,
+        ...(state.mfaMagicLink && {
+          magicLink: { baseUrl: internals.baseUrl, pending: state.mfaMagicLink, signedInUserId: auth.userId ?? null },
+        }),
       });
 
       if (result.ok) {
@@ -571,13 +585,6 @@ function SignInInner(props: SignInProps): React.ReactElement {
   };
 
   const handleMfaCodeInput = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value.replace(/\s/g, '');
-    if (val.length === 6 && /^[0-9]{6}$/.test(val)) {
-      e.target.form?.requestSubmit();
-    }
-  };
-
-  const handleOtpCodeInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value.replace(/\s/g, '');
     if (val.length === 6 && /^[0-9]{6}$/.test(val)) {
       e.target.form?.requestSubmit();
@@ -654,6 +661,10 @@ function SignInInner(props: SignInProps): React.ReactElement {
       if (result.ok) {
         emitComponentEvent('idle', 'email_otp_sent');
         dispatch({ type: 'SET_OTP_SENT', resendAfterSeconds: result.resendAfterSeconds, expiresAt: result.expiresAt });
+      } else if (result.error.code === 'RATE_LIMITED' && result.error.reason === 'resend_cooldown') {
+        emitComponentEvent('idle', 'email_otp_sent');
+        const resendAfterSeconds = result.error.retryAfterMs !== undefined ? Math.ceil(result.error.retryAfterMs / 1000) : 0;
+        dispatch({ type: 'SET_OTP_SENT', resendAfterSeconds, expiresAt: '' });
       } else {
         internals.emitEvent({ type: 'sign_in_failed', severity: 'warning', metadata: { method: 'email_otp', errorCode: result.error.code } });
         dispatch({ type: 'SET_ERROR', error: requestErrorText(result.error) });
@@ -1237,17 +1248,20 @@ function SignInInner(props: SignInProps): React.ReactElement {
               {progressiveHint === 1 && t('signIn.magicLink.takingAMoment')}
               {progressiveHint >= 2 && t('signIn.magicLink.checkSpam')}
             </p>
-            <button
-              type="button"
-              onClick={() => void handleResendMagicLink()}
-              disabled={resendCountdown > 0}
-              data-rakomi-sign-in-link
-              className={cls('link') || undefined}
-            >
-              {resendCountdown > 0
-                ? `${t('signIn.magicLink.resend')} (${resendCountdown}s)`
-                : t('signIn.magicLink.resend')}
-            </button>
+            {}
+            {state.email && (
+              <button
+                type="button"
+                onClick={() => void handleResendMagicLink()}
+                disabled={resendCountdown > 0}
+                data-rakomi-sign-in-link
+                className={cls('link') || undefined}
+              >
+                {resendCountdown > 0
+                  ? `${t('signIn.magicLink.resend')} (${resendCountdown}s)`
+                  : t('signIn.magicLink.resend')}
+              </button>
+            )}
             <button type="button" onClick={handleBack} data-rakomi-sign-in-link className={cls('link') || undefined}>
               {t('common.back')}
             </button>
@@ -1268,11 +1282,10 @@ function SignInInner(props: SignInProps): React.ReactElement {
                   type="text"
                   inputMode="numeric"
                   pattern="[0-9]*"
-                  maxLength={6}
+                  maxLength={10}
                   autoComplete="one-time-code"
                   required
                   className={cls('input') || undefined}
-                  onChange={handleOtpCodeInput}
                 />
               </div>
 

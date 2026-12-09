@@ -95,6 +95,11 @@ type Subscriber = () => void;
  * Adaptive refresh buffer: 10% of expires_in, clamped to [10s, 60s].
  * Handles short-lived tokens (e.g., 90s) without always burning 60s of TTL.
  */
+/** The tokens of an unusable refresh answer to end: only the refresh token it rotated to. */
+function unusableAnswerTokens(refreshToken: string): OAuthTokenResponse {
+  return { access_token: '', token_type: '', expires_in: 0, refresh_token: refreshToken };
+}
+
 function refreshBuffer(expiresIn: number): number {
   return Math.max(10, Math.min(60, Math.floor(expiresIn * 0.1)));
 }
@@ -840,6 +845,9 @@ export class TokenManager {
 
         if (this.isAuthError(result.error)) {
           await this.clear();
+          if (this.endsUnusableAnswer(result, kind)) {
+            void this.onDiscardedTokens?.(unusableAnswerTokens(result.unusableAnswerRefreshToken), kind).catch(() => undefined);
+          }
           return false;
         }
 
@@ -890,10 +898,29 @@ export class TokenManager {
             serverError: { code: 'NETWORK_ERROR', message: 'sign_out_network_failure' },
           }))
         : null;
+    } else if (this.endsUnusableAnswer(result, kind)) {
+      outcome = this.onDiscardedTokens
+        ? await this.onDiscardedTokens(unusableAnswerTokens(result.unusableAnswerRefreshToken), kind).catch((): ServerSignOutOutcome => ({
+            serverSession: 'not_confirmed',
+            serverError: { code: 'NETWORK_ERROR', message: 'sign_out_network_failure' },
+          }))
+        : null;
     } else if (result.outcomeUnknown === true) {
       outcome = { serverSession: 'not_confirmed', serverError: result.error };
     }
     if (outcome !== null) this.lateRefreshEnd = { epoch, outcome };
+  }
+
+  /**
+   * A 2xx refresh answer the SDK cannot use (no access token) that still carries the refresh token the
+   * server rotated to: a client session revokes it (RFC 7009). A first-party session cannot be ended
+   * without the access token the answer lacks, and a body with no readable token sends nothing.
+   */
+  private endsUnusableAnswer(
+    result: Awaited<ReturnType<typeof doRefreshToken>>,
+    kind: SessionKind | null,
+  ): result is Extract<Awaited<ReturnType<typeof doRefreshToken>>, { ok: false }> & { unusableAnswerRefreshToken: string } {
+    return !result.ok && result.unusableAnswerRefreshToken !== undefined && kind === 'client';
   }
 
   /**

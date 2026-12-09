@@ -33,6 +33,7 @@ export const PUBLISHABLE_PACKAGES = Object.freeze([
   Object.freeze({ name: 'rakomi', dir: 'packages/cli', tagPrefix: 'cli', registry: 'npm', lockstepMajor: false }),
   Object.freeze({ name: 'rakomi-swift', dir: 'packages/swift', tagPrefix: 'swift', registry: 'spm', lockstepMajor: false }),
   Object.freeze({ name: 'rakomi_flutter', dir: 'packages/flutter', tagPrefix: 'flutter', registry: 'pub', lockstepMajor: false }),
+  Object.freeze({ name: 'rakomi-java', dir: 'packages/kotlin', tagPrefix: 'kotlin', registry: 'maven', lockstepMajor: false }),
 ])
 
 export function nativePublishableSurfaces(repoRoot = REPO_ROOT) {

@@ -28,7 +28,7 @@ function isHttpsOrLocalhost(url: URL): boolean {
 /** Read `jwks_uri` from a discovery document; its `issuer` must equal the expected one exactly. */
 export function extractJwksUri(document: unknown, issuer: string): string {
   const doc = (document ?? {}) as { issuer?: unknown; jwks_uri?: unknown };
-  if (typeof doc.issuer !== 'string' || stripTrailingSlash(doc.issuer) !== stripTrailingSlash(issuer)) {
+  if (typeof doc.issuer !== 'string' || doc.issuer !== issuer) {
     throw new IssuerMismatchError(
       `discovery document issuer ${JSON.stringify(doc.issuer)} does not equal the expected issuer "${issuer}"`,
     );

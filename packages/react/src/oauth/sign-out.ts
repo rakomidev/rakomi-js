@@ -30,7 +30,7 @@ export interface SignOutResult {
    * emits a `signed_out` event whose `metadata.browserSession` is `ended` (otherwise `not_ended`).
    * `not_requested`: `endBrowserSession: false`. `not_needed`: the session did not come from the
    * hosted login. `not_ended`: the hosted login may still remember the user; `browserReason` says
-   * why (`id_token_missing`, `discovery_unavailable`, `discovery_untrusted`,
+   * why (`discovery_unavailable`, `discovery_untrusted`,
    * `end_session_endpoint_missing` or `post_logout_redirect_url_missing`).
    */
   browserSession: 'redirecting' | 'ended' | 'not_requested' | 'not_needed' | 'not_ended';
@@ -86,10 +86,6 @@ function isHttpsOrLocalhost(raw: unknown): raw is string {
   }
 }
 
-function sameIssuer(a: string, b: string): boolean {
-  return a.replace(/\/$/, '') === b.replace(/\/$/, '');
-}
-
 function isTransientStatus(status: number): boolean {
   return status >= 500 || status === 429 || status === 408;
 }
@@ -138,7 +134,7 @@ export function createIssuerMetadataSource(options: {
           continue;
         }
         const doc = ((await response.json().catch(() => null)) ?? {}) as Record<string, unknown>;
-        if (typeof doc['issuer'] !== 'string' || !sameIssuer(doc['issuer'], issuer)) {
+        if (typeof doc['issuer'] !== 'string' || doc['issuer'] !== issuer) {
           throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'discovery_untrusted' }, false);
         }
         const metadata: IssuerMetadata = {};
@@ -278,13 +274,16 @@ export function generateLogoutState(): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-/** The logout page URL (OpenID Connect RP-Initiated Logout 1.0 §2). */
+/**
+ * The logout page URL (OpenID Connect RP-Initiated Logout 1.0 §2): `client_id` always, `id_token_hint` only when the
+ * session holds an ID token (`null`: a refresh that returned none, a session stored before one was kept).
+ */
 export function buildEndSessionUrl(
   endSessionEndpoint: string,
-  params: { idToken: string; clientId: string; postLogoutRedirectUri: string; state: string },
+  params: { idToken: string | null; clientId: string; postLogoutRedirectUri: string; state: string },
 ): string {
   const url = new URL(endSessionEndpoint);
-  url.searchParams.set('id_token_hint', params.idToken);
+  if (params.idToken !== null) url.searchParams.set('id_token_hint', params.idToken);
   url.searchParams.set('client_id', params.clientId);
   url.searchParams.set('post_logout_redirect_uri', params.postLogoutRedirectUri);
   url.searchParams.set('state', params.state);

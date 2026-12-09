@@ -212,6 +212,7 @@ export async function exchangeCode(
     }
 
     const outcome = await tokenRequest(baseUrl, body, dpopProof);
+    endUnusableAnswer(baseUrl, outcome, clientId, clientSecret);
     if (session && outcome.result.ok) {
       await session.observeTokenType(outcome.result.data.token_type, dpopProof !== undefined);
     }
@@ -402,6 +403,7 @@ async function executeRotation(
     outcome = await tokenRequest(baseUrl, body, retry.oldProof, retry.newProof);
   }
 
+  endUnusableAnswer(baseUrl, outcome, options.clientId!, options.clientSecret);
   return finalizeRotation(outcome, session, proofs.incoming, proofs.newJkt);
 }
 
@@ -525,6 +527,7 @@ async function executeRefreshOnce(
   const attachProof = session?.isBound === true;
   if (!attachProof) {
     const outcome = await tokenRequest(baseUrl, body);
+    endUnusableAnswer(baseUrl, outcome, options.clientId!, options.clientSecret);
     if (session && outcome.result.ok) {
       await session.observeTokenType(outcome.result.data.token_type, false);
     }
@@ -543,16 +546,39 @@ async function executeRefreshOnce(
       return { ok: false, error: AUTH_DPOP_PROVER_UNAVAILABLE() };
     }
     const retryOutcome = await tokenRequest(baseUrl, body, retryProof);
+    endUnusableAnswer(baseUrl, retryOutcome, options.clientId!, options.clientSecret);
     if (retryOutcome.result.ok) {
       await session!.observeTokenType(retryOutcome.result.data.token_type, true);
     }
     return remapRefreshError(retryOutcome.result);
   }
 
+  endUnusableAnswer(baseUrl, outcome, options.clientId!, options.clientSecret);
   if (outcome.result.ok) {
     await session!.observeTokenType(outcome.result.data.token_type, true);
   }
   return remapRefreshError(outcome.result);
+}
+
+/**
+ * End, without waiting, the refresh token of a 2xx answer this SDK reports as an error (no usable
+ * access token): the server issued or rotated to it, and the caller never sees it, so left alone it
+ * would stay valid until it expires. RFC 7009 revocation with the client's own authentication (in
+ * the body, as on the token endpoint). An answer whose body could not be read sends nothing.
+ */
+function endUnusableAnswer(baseUrl: string, outcome: TokenRequestOutcome, clientId: string, clientSecret?: string): void {
+  const token = outcome.unusableAnswerRefreshToken;
+  if (token === undefined) return;
+  const params: Record<string, string> = { token, token_type_hint: 'refresh_token', client_id: clientId };
+  if (clientSecret) params.client_secret = clientSecret;
+  void fetch(`${baseUrl}/oauth/revoke`, {
+    method: 'POST',
+    redirect: 'error',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(params),
+  })
+    .then((response) => response.body?.cancel())
+    .catch(() => undefined);
 }
 
 /**
@@ -613,6 +639,11 @@ interface TokenRequestOutcome {
    * would otherwise flatten to `invalid_request`.
    */
   errorReason?: string;
+  /**
+   * The refresh token of a 2xx answer the SDK cannot use (no usable access token or `expires_in`):
+   * the server issued or rotated to it, so it is ended (see {@link endUnusableAnswer}).
+   */
+  unusableAnswerRefreshToken?: string;
 }
 
 /**
@@ -742,6 +773,8 @@ async function tokenRequest(
   }
 
   const data = json as Record<string, unknown>;
+  const unusable =
+    typeof data.refresh_token === 'string' && data.refresh_token.length > 0 ? { unusableAnswerRefreshToken: data.refresh_token } : {};
   if (
     typeof data.access_token !== 'string' ||
     data.access_token.length === 0 ||
@@ -750,11 +783,13 @@ async function tokenRequest(
   ) {
     return {
       result: { ok: false, error: OAUTH_NETWORK_ERROR('Invalid token response: missing or oversized access_token or token_type') },
+      ...unusable,
     };
   }
   if (typeof data.expires_in !== 'number' || !Number.isFinite(data.expires_in) || data.expires_in <= 0 || data.expires_in > 86400) {
     return {
       result: { ok: false, error: OAUTH_NETWORK_ERROR('Invalid token response: expires_in out of acceptable range [1, 86400]') },
+      ...unusable,
     };
   }
 

@@ -28,8 +28,8 @@
 import { RAKOMI_PLATFORM_ISSUER } from '../_inlined-symbols.js';
 
 /**
- * Normalizes a single trailing slash away so `https://host/env` and `https://host/env/` compare
- * equal — the ONE leniency this comparison allows, never a prefix/suffix match.
+ * Drops a single trailing slash. Used to build URLs from a base and to derive the expected issuer
+ * from a configured `baseUrl`; never applied to an issuer value that is compared (RFC 8414 §3.3).
  */
 export function stripTrailingSlash(value: string): string {
   return value.endsWith('/') ? value.slice(0, -1) : value;

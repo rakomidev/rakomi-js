@@ -93,7 +93,7 @@ export async function directSignIn(options: {
 
   const r = json as Record<string, unknown>;
 
-  if (r['next_step'] === 'mfa_challenge') {
+  if (r['next_step'] === 'mfa_verify') {
     if (typeof r['mfa_challenge_token'] !== 'string' || r['mfa_challenge_token'].length === 0) {
       return { ok: false, error: { code: 'NETWORK_ERROR' as const, message: 'MFA challenge token missing from API response' } };
     }
@@ -101,7 +101,7 @@ export async function directSignIn(options: {
       ok: true,
       nextStep: 'mfa_challenge',
       challengeToken: r['mfa_challenge_token'],
-      expiresIn: typeof r['mfa_expires_in'] === 'number' ? r['mfa_expires_in'] : 300,
+      expiresIn: typeof r['expires_in'] === 'number' ? r['expires_in'] : 300,
     };
   }
 

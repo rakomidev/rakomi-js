@@ -11,6 +11,7 @@
  * - `MfaStepUpRequiredError` and `MfaStepUpUnavailableError` partition the 401 space.
  */
 
+import { checkMagicLinkSession, type MagicLinkSessionCheck } from '../auth-flows.js';
 import { extractRequestId } from '../internal/request-id.js';
 import type { HttpClient } from '../types/adapters.js';
 import type { AuthError } from '../types/auth-error.js';
@@ -18,16 +19,13 @@ import { networkError } from './errors.js';
 
 export class MfaStepUpRequiredError extends Error {
   readonly code = 'MFA_STEP_UP_REQUIRED' as const;
-  /** RFC 9470 acr_values requested by the server. */
-  readonly requiredAcr?: string;
   readonly challengeToken: string;
   readonly expiresIn: number;
-  constructor(input: { challengeToken: string; expiresIn: number; requiredAcr?: string }) {
+  constructor(input: { challengeToken: string; expiresIn: number }) {
     super('MFA step-up required');
     this.name = 'MfaStepUpRequiredError';
     this.challengeToken = input.challengeToken;
     this.expiresIn = input.expiresIn;
-    this.requiredAcr = input.requiredAcr;
   }
 }
 
@@ -50,6 +48,12 @@ export interface VerifyTotpInput {
   apiKey: string;
   challengeToken: string;
   code: string;
+  /**
+   * The challenge came from a magic link: the request record it carried (`mfa.magicLink`) with the
+   * signed-in user. The session is then kept only for the address that link was asked for, and never
+   * replaces a different signed-in account without `confirmAccountSwitch` (`MAGIC_LINK_REFUSED`).
+   */
+  magicLink?: MagicLinkSessionCheck;
 }
 
 export type VerifyTotpResult =
@@ -90,6 +94,10 @@ export async function verifyTotp(input: VerifyTotpInput): Promise<VerifyTotpResu
       token_type?: string;
     };
     if (typeof json.access_token === 'string' && typeof json.expires_in === 'number') {
+      if (input.magicLink) {
+        const refusal = await checkMagicLinkSession(input.http, json.access_token, input.magicLink);
+        if (refusal) return refusal;
+      }
       return {
         ok: true,
         tokens: {

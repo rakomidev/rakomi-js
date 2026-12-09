@@ -1,3 +1,7 @@
+## 0.6.3 — 2026-12-09
+
+- Internal dependency updates.
+
 ## 0.6.2 — 2026-12-05
 
 - `rakomi tenants memberships` and `rakomi use <slug>` no longer report every 403 as "your account e-mail is not verified". The message follows the API's error code: a session that is not your Rakomi platform account (for example one signed in to a customer tenant) says memberships are available only when signed in to the platform account; an unverified e-mail and a disabled account each get their own text; an unknown 403 quotes the API's code.

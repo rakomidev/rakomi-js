@@ -1,6 +1,6 @@
 {
   "name": "@rakomi/react",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "React SDK for Rakomi authentication — hooks and prebuilt UI components.",
   "keywords": [
     "rakomi",
@@ -27,6 +27,9 @@
     "provenance": true
   },
   "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
   "license": "MIT",
   "sideEffects": [
     "**/*.css"
