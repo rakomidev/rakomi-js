@@ -1,6 +1,6 @@
 {
   "name": "rakomi",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "The Rakomi CLI — sign in, connect an AI agent (Claude Code, Claude Desktop) to your tenant, and provision tenants. EU-native auth-as-a-service.",
   "keywords": [
     "rakomi",
@@ -28,7 +28,7 @@
     "rakomi": "./dist/index.js"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "author": "CRE8EVE Sp. z o.o.",
   "files": [

@@ -27,7 +27,7 @@ claude mcp add --transport http rakomi https://mcp.rakomi.com/mcp
 pnpm add @rakomi/node
 ```
 
-Requires **Node.js 20+** (global `fetch` and Web Crypto — no polyfills, no runtime detection).
+Requires **Node.js 24+** (global `fetch` and Web Crypto — no polyfills, no runtime detection).
 
 ## Quick start
 

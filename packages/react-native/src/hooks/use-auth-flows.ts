@@ -15,6 +15,8 @@
  * - `oauthCode` variant → caller is responsible for the code → token exchange (PKCE binding).
  * - `mfa` variant → caller drives MFA UI; SDK does not auto-dispatch MFA_REQUIRED here
  * (component layer owns that decision).
+ * - `linkResent` variant (magic link) → the link was opened by a mail scanner and a new one was e-mailed;
+ *   not an error, no `sign_in_failed` event — tell the user to check their inbox.
  */
 
 'use client';
@@ -27,10 +29,12 @@ import {
   type RegisterFlowResult,
   requestEmailOtp as coreRequestEmailOtp,
   requestMagicLink as coreRequestMagicLink,
+  type RequestMagicLinkResult,
   type RequestResult,
   resendVerification as coreResendVerification,
   signInWithPassword as coreSignInWithPassword,
   type SignInWithPasswordResult,
+  type UserResource,
   verifyEmail as coreVerifyEmail,
   verifyEmailOtp as coreVerifyEmailOtp,
   type VerifyEmailResult,
@@ -40,11 +44,36 @@ import {
 } from '@rakomi/sdk-core';
 
 import { useRakomiContext } from '../context.js';
+import {
+  forgetMagicLinkMfaBinding,
+  forgetMagicLinkRequest,
+  keepMagicLinkMfaBinding,
+  keepMagicLinkRequest,
+  readMagicLinkMfaBinding,
+  readMagicLinkRequest,
+} from '../internal/magic-link-request-memory.js';
 import { forgetSignupBindings, keepSignupBinding, readSignupBindings } from '../internal/signup-binding-memory.js';
 
+export interface VerifyMagicLinkOptions {
+  /**
+   * Asked when the link signs in a different account than the one signed in. Resolve `true` to
+   * switch accounts; without it, or on `false`, the link is refused (`MAGIC_LINK_REFUSED`,
+   * `account_switch_declined`).
+   */
+  confirmAccountSwitch?: (to: UserResource) => boolean | Promise<boolean>;
+}
+
 export interface UseMagicLinkResult {
-  request: (email: string) => Promise<RequestResult>;
-  verify: (token: string) => Promise<VerifyResult>;
+  /**
+   * Asks for a link bound to this app: a fresh device secret (the adapter CSPRNG) whose SHA-256 goes with the
+   * request; the record and the secret stay in memory for this app process and are forgotten once the link is used.
+   */
+  request: (email: string) => Promise<RequestMagicLinkResult>;
+  /**
+   * Verifies a link only when this app asked for it, for that address, and never replaces a
+   * different signed-in account without `confirmAccountSwitch`; a refusal is `MAGIC_LINK_REFUSED`.
+   */
+  verify: (token: string, options?: VerifyMagicLinkOptions) => Promise<VerifyResult>;
 }
 
 export function useMagicLink(): UseMagicLinkResult {
@@ -52,11 +81,30 @@ export function useMagicLink(): UseMagicLinkResult {
   return {
     request: async (email: string) => {
       ctx.events.push({ type: 'sign_in_attempted', severity: 'info', metadata: { method: 'magic_link' } });
-      return coreRequestMagicLink({ http: ctx.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, email });
+      const result = await coreRequestMagicLink({ http: ctx.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, email, crypto: ctx.adapter.crypto });
+      if (result.ok) keepMagicLinkRequest(ctx.publishableKey, result.pending);
+      return result;
     },
-    verify: async (token: string) => {
-      const result = await coreVerifyMagicLink({ http: ctx.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, token });
+    verify: async (token: string, options?: VerifyMagicLinkOptions) => {
+      const pending = readMagicLinkRequest(ctx.publishableKey);
+      const result = await coreVerifyMagicLink({
+        http: ctx.http,
+        baseUrl: ctx.baseUrl,
+        clientId: ctx.publishableKey,
+        token,
+        pending,
+        signedInUserId: ctx.user?.id ?? null,
+        confirmAccountSwitch: options?.confirmAccountSwitch,
+      });
+      if (!result.ok && 'linkResent' in result && pending) {
+        keepMagicLinkRequest(ctx.publishableKey, { ...pending, requestedAt: Date.now() });
+      }
+      if (!result.ok && 'mfa' in result && result.mfa.magicLink) {
+        forgetMagicLinkRequest(ctx.publishableKey);
+        keepMagicLinkMfaBinding(ctx.publishableKey, result.mfa.challengeToken, result.mfa.magicLink);
+      }
       if (result.ok && 'tokens' in result) {
+        forgetMagicLinkRequest(ctx.publishableKey);
         const nonce = await ctx.beginAuthFlow();
         const stored = await ctx.submitOAuthTokens(result.tokens, nonce);
         if (!stored.ok) return { ok: false, error: stored.error };
@@ -193,16 +241,36 @@ export interface UseMfaResult {
    *
    * On success, server-issued tokens are submitted to the runtime and `SIGN_IN_SUCCESS`
    * is dispatched. On failure, returns the error so the caller can surface it in UI.
+   *
+   * A challenge from `useMagicLink().verify` keeps that link's checks: the session is kept only for
+   * the address this app asked the link for, and never replaces a different signed-in account unless
+   * `options.confirmAccountSwitch` resolves `true` (`MAGIC_LINK_REFUSED` otherwise).
    */
-  verifyTotp: (challengeToken: string, code: string, endpoint?: string) => Promise<{ ok: true } | { ok: false; error: AuthError }>;
+  verifyTotp: (challengeToken: string, code: string, endpoint?: string, options?: VerifyMagicLinkOptions) => Promise<{ ok: true } | { ok: false; error: AuthError }>;
 }
 
 export function useMfa(): UseMfaResult {
   const ctx = useRakomiContext();
   return {
-    verifyTotp: async (challengeToken, code, endpoint) => {
+    verifyTotp: async (challengeToken, code, endpoint, options) => {
       const url = endpoint ?? `${ctx.baseUrl}/v1/auth/mfa/verify-login`;
-      const result = await coreVerifyTotp({ http: ctx.http, endpoint: url, apiKey: ctx.publishableKey, challengeToken, code });
+      const magicLinkRequest = readMagicLinkMfaBinding(ctx.publishableKey, challengeToken);
+      const result = await coreVerifyTotp({
+        http: ctx.http,
+        endpoint: url,
+        apiKey: ctx.publishableKey,
+        challengeToken,
+        code,
+        ...(magicLinkRequest && {
+          magicLink: {
+            baseUrl: ctx.baseUrl,
+            pending: magicLinkRequest,
+            signedInUserId: ctx.user?.id ?? null,
+            confirmAccountSwitch: options?.confirmAccountSwitch,
+          },
+        }),
+      });
+      if (magicLinkRequest && (result.ok || result.error.code === 'MAGIC_LINK_REFUSED')) forgetMagicLinkMfaBinding(ctx.publishableKey);
       if (result.ok) {
         const nonce = await ctx.beginAuthFlow();
         const stored = await ctx.submitOAuthTokens({

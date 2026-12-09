@@ -34,7 +34,8 @@ export interface DpopRefreshError {
 
 export type DpopRefreshResult =
   | { ok: true; tokens: OAuthTokenResponse; attachedProof: boolean }
-  | { ok: false; error: DpopRefreshError };
+  /** `unusableAnswerRefreshToken`: the refresh token of a 2xx the SDK cannot use (see `refreshAccessToken`). */
+  | { ok: false; error: DpopRefreshError; unusableAnswerRefreshToken?: string };
 
 export interface RefreshWithDpopInput {
   http: HttpClient;
@@ -147,15 +148,16 @@ async function refreshWithDpopOnce(input: RefreshWithDpopInput): Promise<DpopRef
 
 /** Map a `refreshAccessToken` failure into the three-class taxonomy. */
 function mapFailure(
-  result: { ok: false; error: AuthError; dpopNonce?: string; dpopProofRejected?: boolean },
+  result: { ok: false; error: AuthError; dpopNonce?: string; dpopProofRejected?: boolean; unusableAnswerRefreshToken?: string },
   attachedProof: boolean,
-): { ok: false; error: DpopRefreshError } {
+): { ok: false; error: DpopRefreshError; unusableAnswerRefreshToken?: string } {
   const message = 'message' in result.error ? result.error.message : 'refresh failed';
   if (attachedProof && (result.dpopProofRejected || result.dpopNonce !== undefined)) {
     return err('invalid_dpop_proof', message, result.error);
   }
   if (result.error.code === 'REFRESH_FAILED' && (result.error.reason === 'revoked' || result.error.reason === 'expired')) {
-    return err('invalid_refresh_token', message, result.error);
+    const failure = err('invalid_refresh_token', message, result.error);
+    return result.unusableAnswerRefreshToken !== undefined ? { ...failure, unusableAnswerRefreshToken: result.unusableAnswerRefreshToken } : failure;
   }
   return err('network', message, result.error);
 }

@@ -323,8 +323,8 @@ export function printFallbackDisclosureOnce(resolved: ResolvedStores, stderr: { 
 
 async function main(): Promise<void> {
   const major = Number(process.versions.node.split('.')[0]);
-  if (Number.isFinite(major) && major < 22) {
-    process.stderr.write('rakomi needs Node.js 22 or newer.\n');
+  if (Number.isFinite(major) && major < 24) {
+    process.stderr.write('rakomi needs Node.js 24 or newer.\n');
     process.exitCode = EXIT.FAIL;
     return;
   }

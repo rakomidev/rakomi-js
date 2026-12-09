@@ -1,6 +1,6 @@
 {
   "name": "create-rakomi-app",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Scaffold a Rakomi quickstart app. EU-native auth-as-a-service. npx create-rakomi-app --template <slug>",
   "keywords": [
     "rakomi",
@@ -29,7 +29,7 @@
     "create-rakomi-app": "./dist/index.js"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "author": "CRE8EVE Sp. z o.o.",
   "files": [

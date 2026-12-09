@@ -399,6 +399,9 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
           } else {
             tm.setSignedOutWithError(result.error);
             tm['eventLog'].push({ type: 'sign_in_failed', severity: 'warning', error: result.error });
+            if (result.unusableAnswerRefreshToken !== undefined) {
+              void endIssuedTokens({ access_token: '', token_type: '', expires_in: 0, refresh_token: result.unusableAnswerRefreshToken }, 'client');
+            }
           }
         })();
 
@@ -707,7 +710,6 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
 
     if (options?.endBrowserSession === false) return { ...server, browserSession: 'not_requested' };
     if (!material.browserLogin) return { ...server, browserSession: 'not_needed' };
-    if (material.idToken === null) return { ...server, browserSession: 'not_ended', browserReason: 'id_token_missing' };
     if (!postLogoutRedirectUrl || typeof window === 'undefined') {
       return { ...server, browserSession: 'not_ended', browserReason: 'post_logout_redirect_url_missing' };
     }

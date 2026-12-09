@@ -40,13 +40,13 @@ function isHttpsOrLocalhost(url: URL): boolean {
 /**
  * Read `jwks_uri` from a discovery document fetched for `issuer`.
  *
- * The document's own `issuer` must equal the expected issuer exactly (a single trailing slash is
- * the only leniency); otherwise nothing in it is used (RFC 8414 §3.3). `jwks_uri` must be an
+ * The document's own `issuer` must be identical to the expected issuer (a trailing slash names
+ * another issuer); otherwise nothing in it is used (RFC 8414 §3.3). `jwks_uri` must be an
  * absolute https URL (plain http only on localhost).
  */
 export function extractJwksUri(document: unknown, issuer: string): string {
   const doc = (document ?? {}) as { issuer?: unknown; jwks_uri?: unknown };
-  if (typeof doc.issuer !== 'string' || stripTrailingSlash(doc.issuer) !== stripTrailingSlash(issuer)) {
+  if (typeof doc.issuer !== 'string' || doc.issuer !== issuer) {
     throw new IssuerMismatchError(
       `discovery document issuer ${JSON.stringify(doc.issuer)} does not equal the expected issuer "${issuer}"`,
     );
@@ -117,7 +117,7 @@ export function createIssuerJwksUriResolver(options: IssuerJwksUriResolverOption
   }
 
   function cacheKey(issuer: string, discoveryOrigin: string | undefined): string {
-    return `${stripTrailingSlash(issuer)} ${discoveryOrigin === undefined ? '' : new URL(discoveryOrigin).origin}`;
+    return `${issuer} ${discoveryOrigin === undefined ? '' : new URL(discoveryOrigin).origin}`;
   }
 
   return {
@@ -127,7 +127,7 @@ export function createIssuerJwksUriResolver(options: IssuerJwksUriResolverOption
       if (hit && now() - hit.fetchedAt < ttl) return hit.jwksUri;
       const pending = inFlight.get(key);
       if (pending) return pending;
-      const promise = resolveFresh(stripTrailingSlash(issuer), discoveryOrigin).finally(() => inFlight.delete(key));
+      const promise = resolveFresh(issuer, discoveryOrigin).finally(() => inFlight.delete(key));
       inFlight.set(key, promise);
       return promise;
     },
@@ -136,7 +136,7 @@ export function createIssuerJwksUriResolver(options: IssuerJwksUriResolverOption
         cached.clear();
         return;
       }
-      const prefix = `${stripTrailingSlash(issuer)} `;
+      const prefix = `${issuer} `;
       for (const key of [...cached.keys()]) if (key.startsWith(prefix)) cached.delete(key);
     },
   };

@@ -53,7 +53,13 @@ import {
 import { type CeremonyLock, createCeremonyLock } from './internal/ceremony-lock.js';
 import { createDpopSession, type DpopSession } from './internal/dpop-session.js';
 import { createRnHttpClient } from './internal/http-client.js';
-import { type SignInSubmitResult, TokenRuntime } from './internal/token-runtime.js';
+import {
+  MAX_OFFLINE_MAX_AGE_MS,
+  RAKOMI_PLATFORM_AUDIENCE_DEFAULT,
+  type SignInSubmitResult,
+  TokenRuntime,
+  type VerifyAccessTokenResult,
+} from './internal/token-runtime.js';
 import { createDefaultExpoAdapter } from './native/expo-adapter.js';
 import type { NativeAuthAdapter, TokenCache } from './native/types.js';
 import { endBrowserLogin, type SignOutOptions, type SignOutResult } from './oauth/end-session.js';
@@ -72,6 +78,12 @@ export interface RakomiProviderProps {
    * absolute `https` URL (`http` only on localhost).
    */
   issuer: string;
+  /**
+   * The expected `aud` of your environment's access tokens. Default `https://api.rakomi.com`, the
+   * platform audience; set it when your tokens carry another one (for example a sandbox environment's).
+   * A token must carry `aud` naming this value; one without `aud` is refused.
+   */
+  audience?: string;
   /**
    * OAuth callback URI (RFC 8252). Recommended: a claimed `https` URI (§7.2, e.g.
    * `https://app.example.com/oauth/callback`) served as a Universal Link (iOS 17.4+) and an Android
@@ -110,7 +122,12 @@ export interface RakomiProviderProps {
   postLogoutRedirectUri?: string;
   /** How long `signOut()` waits for the logout page to return to the app. Default 30 000 ms. */
   endSessionTimeoutMs?: number;
-  /** JWKS TTL ceiling (≤7 days). Default 24h. */
+  /**
+   * How long, in seconds, the issuer's signing keys fetched for offline token verification
+   * (`useVerifyAccessToken()`) stay usable. Older keys are fetched again; while they cannot be
+   * (offline), no token verifies. Default 86 400 (24 hours); values above 604 800 (7 days) are capped
+   * at 7 days. Must be a positive finite number.
+   */
   offlineMaxAgeSeconds?: number;
   /** opt-out of automatic deep-link handling. */
   deepLinkAutoHandle?: boolean;
@@ -157,6 +174,8 @@ interface RakomiContextValue {
    * persistent browser, the hosted login; the result says which ends were confirmed.
    */
   signOut: (options?: SignOutOptions) => Promise<SignOutResult>;
+  /** `useVerifyAccessToken()` delegates here — offline verification against the configured issuer. */
+  verifyAccessToken: (token: string) => Promise<VerifyAccessTokenResult>;
   /** `useAuth().getToken` delegates here — reads in-memory access token, refreshes if stale. */
   getToken: () => Promise<TokenResult>;
   /**
@@ -213,6 +232,24 @@ function assertIssuer(issuer: unknown): string {
   return (issuer as string).trim();
 }
 
+/** `offlineMaxAgeSeconds` in milliseconds: default 24 h, capped at 7 days; anything else is refused. */
+function offlineMaxAgeMs(seconds: unknown): number | undefined {
+  if (seconds === undefined) return undefined;
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
+    throw new Error('[Rakomi] offlineMaxAgeSeconds must be a positive number of seconds (at most 604800, 7 days).');
+  }
+  return Math.min(seconds * 1000, MAX_OFFLINE_MAX_AGE_MS);
+}
+
+/** `audience`, trimmed; the platform audience when absent; anything but a non-blank string is refused. */
+function resolveAudience(audience: unknown): string {
+  if (audience === undefined) return RAKOMI_PLATFORM_AUDIENCE_DEFAULT;
+  if (typeof audience !== 'string' || audience.trim() === '') {
+    throw new Error('[Rakomi] audience must be a non-empty string (default https://api.rakomi.com).');
+  }
+  return audience.trim();
+}
+
 function assertPostLogoutRedirectUri(uri: string | undefined): void {
   if (uri === undefined) return;
   const reason = nativeRedirectUriError(uri) ?? redirectUriShapeError(uri);
@@ -224,6 +261,8 @@ function assertPostLogoutRedirectUri(uri: string | undefined): void {
 export function RakomiProvider(props: RakomiProviderProps): ReactNode {
   const issuer = assertIssuer(props.issuer);
   assertPostLogoutRedirectUri(props.postLogoutRedirectUri);
+  const jwksTtlMs = offlineMaxAgeMs(props.offlineMaxAgeSeconds);
+  const audience = resolveAudience(props.audience);
   const adapter = useMemo<NativeAuthAdapter>(() => {
     const built = props.nativeAdapter ?? createDefaultExpoAdapter({ tokenCache: props.tokenCache });
     return Object.freeze(built);
@@ -279,6 +318,8 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
       tokenEndpoint,
       baseUrl: props.baseUrl,
       expectedIssuer: issuer,
+      expectedAudience: audience,
+      jwksTtlMs,
       storage: adapter.storage,
       http,
       crypto: adapter.crypto,
@@ -302,7 +343,7 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
         }
       },
     });
-  }, [adapter, http, props.publishableKey, props.tenantId, props.baseUrl, issuer, props.tokenEndpoint, props.biometric, props.biometricStrict, props.biometricPrompt, events, dpopSession]);
+  }, [adapter, http, props.publishableKey, props.tenantId, props.baseUrl, issuer, audience, jwksTtlMs, props.tokenEndpoint, props.biometric, props.biometricStrict, props.biometricPrompt, events, dpopSession]);
 
   const restoreStarted = useRef(false);
   useEffect(() => {
@@ -390,7 +431,6 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
       if (ephemeral && (await adapter.browser.ephemeralSessionGuaranteed?.()) === true) {
         return { ...server, browserSession: 'not_needed' };
       }
-      if (outcome.idToken === null) return { ...server, browserSession: 'not_ended', browserReason: 'id_token_missing' };
       const endpoint = await runtime.resolveEndSessionEndpoint();
       if (!endpoint.ok) return { ...server, browserSession: 'not_ended', browserReason: endpoint.reason };
       const reason = await endBrowserLogin({
@@ -409,6 +449,8 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
   );
 
   const getToken = useMemo(() => () => runtime.getToken(), [runtime]);
+
+  const verifyAccessToken = useMemo(() => (token: string) => runtime.verifyAccessToken(token), [runtime]);
 
   const submitOAuthTokens = useMemo(
     () => async (tokens: OAuthTokenResponse, nonce: string, options?: { browserSignIn?: boolean }): Promise<SignInSubmitResult> => {
@@ -445,12 +487,13 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
       dispatch,
       signOut,
       getToken,
+      verifyAccessToken,
       submitOAuthTokens,
       passkeyCeremonyLock,
       beginAuthFlow,
       dpopSession,
     }),
-    [adapter, http, authorizationEndpointCache, snapshot, events, props.publishableKey, props.baseUrl, issuer, props.redirectUri, props.browserPreferEphemeralSession, props.locale, translate, signOut, getToken, submitOAuthTokens, beginAuthFlow, dpopSession, passkeyCeremonyLock],
+    [adapter, http, authorizationEndpointCache, snapshot, events, props.publishableKey, props.baseUrl, issuer, props.redirectUri, props.browserPreferEphemeralSession, props.locale, translate, signOut, getToken, verifyAccessToken, submitOAuthTokens, beginAuthFlow, dpopSession, passkeyCeremonyLock],
   );
 
   return <RakomiContext.Provider value={value}>{props.children}</RakomiContext.Provider>;

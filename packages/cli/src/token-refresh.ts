@@ -201,8 +201,15 @@ async function refreshUnlocked(
   }
 
   const token = result.body;
-  if (typeof token.access_token !== 'string' || token.access_token.length === 0) return undefined;
-  if (typeof token.expires_in !== 'number' || !Number.isFinite(token.expires_in)) return undefined;
+  if (
+    typeof token.access_token !== 'string' ||
+    token.access_token.length === 0 ||
+    typeof token.expires_in !== 'number' ||
+    !Number.isFinite(token.expires_in)
+  ) {
+    await revokeUnusedRefreshToken(deps, session, (token as { refresh_token?: unknown }).refresh_token);
+    return undefined;
+  }
 
   const updated: StoredSession = {
     ...withoutMarker(session),
@@ -214,6 +221,26 @@ async function refreshUnlocked(
   const persistFailure = writeAndConfirm(sessionStore, updated);
   if (persistFailure) stopOnStoreFailure(deps, sessionStore, { stage: 'persist', reason: persistFailure });
   return { accessToken: updated.access_token };
+}
+
+/**
+ * RFC 7009 revocation of a refresh token the server issued in an answer this module cannot use. Best effort: any
+ * failure is ignored (the session is already marked and never refreshed again). A token that is not a non-empty
+ * string sends nothing.
+ */
+async function revokeUnusedRefreshToken(deps: RefreshDeps, session: StoredSession, refreshToken: unknown): Promise<void> {
+  if (typeof refreshToken !== 'string' || refreshToken.length === 0) return;
+  try {
+    await request(
+      { fetchImpl: deps.fetchImpl, timeoutMs: deps.timeoutMs },
+      {
+        method: 'POST',
+        url: `${session.api_base_url}/oauth/revoke`,
+        form: { token: refreshToken, token_type_hint: 'refresh_token', client_id: session.client_id },
+      },
+    );
+  } catch {
+  }
 }
 
 /** 5xx, 429 and 408 mean "try again later" — never that the session is over. */

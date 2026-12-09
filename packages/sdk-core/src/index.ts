@@ -73,10 +73,13 @@ export { isSafeUrl, type PasswordStrength, scorePassword } from './utils.js';
 
 export type {
   ForgotPasswordInput,
+  MagicLinkPendingRequest,
+  MagicLinkSessionCheck,
   RegisterFlowResult,
   RegisterInput,
   RequestEmailOtpInput,
   RequestMagicLinkInput,
+  RequestMagicLinkResult,
   RequestResult,
   ResendVerificationInput,
   SignInWithPasswordInput,
@@ -88,7 +91,13 @@ export type {
   VerifyResult,
 } from './auth-flows.js';
 export {
+  checkMagicLinkSession,
+  createMagicLinkDeviceBinding,
   forgotPassword,
+  MAGIC_LINK_PENDING_MAX_AGE_MS,
+  magicLinkDeviceBinding,
+  magicLinkRequestRefusal,
+  normalizeMagicLinkEmail,
   register,
   requestEmailOtp,
   requestMagicLink,

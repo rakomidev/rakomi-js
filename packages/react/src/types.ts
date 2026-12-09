@@ -23,7 +23,7 @@ export interface AnonymousSigninResponse {
   access_token: string;
   refresh_token: string;
   expires_in: number;
-  token_type: 'Bearer';
+  token_type: 'Bearer' | 'DPoP';
   user: {
     id: string;
     is_anonymous: true;

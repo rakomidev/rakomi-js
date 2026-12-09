@@ -23,8 +23,12 @@ const DEFAULT_BASE_URL = 'https://api.rakomi.com';
 
 type TokenResult =
   | { ok: true; data: OAuthTokenResponse }
-  /** `outcomeUnknown`: the server may have rotated the refresh token (a retry did not settle it). */
-  | { ok: false; error: import('../types.js').AuthError; outcomeUnknown?: true };
+  /**
+   * `outcomeUnknown`: the server may have rotated the refresh token (a retry did not settle it).
+   * `unusableAnswerRefreshToken`: the refresh token of a 2xx the SDK cannot use (no access token),
+   * handed back so the caller ends it; unset when the body could not be read at all.
+   */
+  | { ok: false; error: import('../types.js').AuthError; outcomeUnknown?: true; unusableAnswerRefreshToken?: string };
 
 /**
  * Exchange an authorization code for tokens.
@@ -122,10 +126,12 @@ async function tokenRequest(baseUrl: string, input: URLSearchParams | TokenHttpR
     context === 'exchange'
       ? { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message } }
       : { ok: false, error: networkError(message) };
-  const unreadable2xx = (status: number, message: string): TokenResult =>
-    context === 'exchange'
-      ? { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message } }
-      : { ok: false, error: unreadableRefreshResponseError(status, message) };
+  const unreadable2xx = (status: number, message: string, rotated?: unknown): TokenResult => {
+    const handBack = typeof rotated === 'string' && rotated !== '' ? { unusableAnswerRefreshToken: rotated } : {};
+    return context === 'exchange'
+      ? { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message }, ...handBack }
+      : { ok: false, error: unreadableRefreshResponseError(status, message), ...handBack };
+  };
 
   let response: Response;
   try {
@@ -166,7 +172,7 @@ async function tokenRequest(baseUrl: string, input: URLSearchParams | TokenHttpR
     typeof r['expires_in'] !== 'number' ||
     typeof r['token_type'] !== 'string'
   ) {
-    return unreadable2xx(response.status, 'Invalid token response shape from token endpoint');
+    return unreadable2xx(response.status, 'Invalid token response shape from token endpoint', r['refresh_token']);
   }
 
   const data: OAuthTokenResponse = {

@@ -83,7 +83,7 @@ function bytesToBase64Url(bytes: Uint8Array): string {
  * issuer of the Rakomi platform tenant is just one of them, so the expected issuer is always the one
  * the app configures (`<RakomiProvider issuer>`); it is never derived from `baseUrl`.
  */
-const RAKOMI_PLATFORM_AUDIENCE_DEFAULT = 'https://api.rakomi.com';
+export const RAKOMI_PLATFORM_AUDIENCE_DEFAULT = 'https://api.rakomi.com';
 
 const REFRESH_TOKEN_PREFIX = 'v1:';
 
@@ -103,6 +103,18 @@ const SIGN_OUT_BACKOFF_MS: readonly number[] = [500, 2000];
  * headers, so here it is a fixed tolerance.
  */
 const ID_TOKEN_CLOCK_TOLERANCE_SECONDS = 300;
+
+/** How long a fetched key set verifies tokens by default (`offlineMaxAgeSeconds`): 24 hours. */
+export const DEFAULT_OFFLINE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** The longest a fetched key set may verify tokens, whatever `offlineMaxAgeSeconds` asks: 7 days. */
+export const MAX_OFFLINE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The result of {@link TokenRuntime.verifyAccessToken}. */
+export type VerifyAccessTokenResult = { ok: true; payload: Record<string, unknown> } | { ok: false; reason: string };
+
+/** The cached key set is older than the ceiling and could not be fetched again. */
+class KeysExpiredError extends Error {}
 
 /** Upper bound on a server-supplied `Retry-After` honoured during sign-out. */
 const SIGN_OUT_MAX_RETRY_AFTER_MS = 5000;
@@ -192,7 +204,10 @@ export interface TokenRuntimeOptions {
    * expected issuer's discovery document, so only that issuer's keys are ever trusted.
    */
   jwksUri?: string;
-  /** TTL for the cached JWKS document. Default 24h, clamped to 7 days. */
+  /**
+   * The age ceiling of the fetched key set (`<RakomiProvider offlineMaxAgeSeconds>`): an older set is
+   * fetched again, and while it cannot be, no token verifies. Default 24h, capped at 7 days.
+   */
   jwksTtlMs?: number;
   /**
    * The consumer-configured API base URL (same value passed to `<RakomiProvider baseUrl>`). Signing
@@ -206,8 +221,11 @@ export interface TokenRuntimeOptions {
    * `verifyAccessToken()` accepts no token.
    */
   expectedIssuer: string;
-  /** Expected `aud`. Default: the platform audience. */
-  expectedAudience?: string | string[];
+  /**
+   * Expected `aud` of access tokens (`<RakomiProvider audience>`). Default: the platform audience. A
+   * token's `aud` is required and must name this value (as the Swift and Flutter SDKs).
+   */
+  expectedAudience?: string;
   storage: KeyValueStore;
   http: HttpClient;
   crypto: { digestSha256(input: Uint8Array): Promise<Uint8Array>; getRandomBytes(length: number): Promise<Uint8Array> };
@@ -268,7 +286,7 @@ export class TokenRuntime {
   private readonly jwksUriResolver: IssuerJwksUriResolver;
   private readonly jwksTtlMs: number;
   private readonly expectedIssuer: string;
-  private readonly expectedAudience: string | string[] | undefined;
+  private readonly expectedAudience: string;
   private accessToken: string | null = null;
   private expiresAtMs: number | null = null;
   private currentUser: UserResource | null = null;
@@ -328,7 +346,7 @@ export class TokenRuntime {
         return response.json();
       },
     });
-    this.jwksTtlMs = options.jwksTtlMs ?? 24 * 60 * 60 * 1000;
+    this.jwksTtlMs = Math.min(options.jwksTtlMs ?? DEFAULT_OFFLINE_MAX_AGE_MS, MAX_OFFLINE_MAX_AGE_MS);
     this.expectedIssuer = typeof options.expectedIssuer === 'string' ? options.expectedIssuer.trim() : '';
     this.expectedAudience = options.expectedAudience ?? RAKOMI_PLATFORM_AUDIENCE_DEFAULT;
   }
@@ -388,13 +406,12 @@ export class TokenRuntime {
  * ended or been replaced since, nothing is stored or dispatched and the issued tokens are ended.
  * Resolves `true` when the tokens were stored and the session published.
  *
- * The access token's claims are DECODED, not signature-verified. To an OAuth client an access token
- * is opaque (RFC 6749 §1.4); this SDK reads its claims only for the app's own state (the signed-in
- * user and session, and the user-id continuity check), never for an authorization decision: every
- * API call is authorized by the server, which verifies the token. The token comes straight from the
- * token or sign-in endpoint over TLS, or from the app's own nonce-gated `submitOAuthTokens`, so a
- * forged token could only mislabel the app's own display state. `verifyAccessToken` stays
- * available for offline verification by the app.
+ * The access token is verified with the expected issuer's keys (`verifyAccessToken`, the same check
+ * and key-age ceiling the app's `useVerifyAccessToken()` uses) before its claims set the app's state
+ * (the signed-in user and session, and the user-id continuity check); one that does not verify ends
+ * the answer the way an unusable one does: a sign-in fails, a refresh ends the session, and the
+ * issued tokens are ended. The claims are still never an authorization decision: every API call is
+ * authorized by the server, which verifies the token itself.
  */
   async setTokens(
     response: OAuthTokenResponse,
@@ -416,6 +433,10 @@ export class TokenRuntime {
     if (source !== 'sign_in' && epoch !== this.sessionEpoch) {
       await this.endIssuedTokens(response, kind, epoch);
       return false;
+    }
+
+    if (!(await this.verifyAccessToken(response.access_token)).ok) {
+      return this.rejectIssuedTokens(response, source, epoch, 'access_token_verify_failed', kind);
     }
 
     if (this.currentUser && this.currentUser.id !== user.id) {
@@ -744,27 +765,35 @@ export class TokenRuntime {
   }
 
   /**
- * Verify a JWT against the cached JWKS (offline-capable).
+ * Verify an access token offline: signed by a key of the expected issuer's key set (taken from that
+ * issuer's discovery document, never another issuer's), `iss` equal to the expected issuer, `aud`
+ * present and naming the expected audience, `exp` present and not past, and an algorithm on the pinned list (the key's `alg`, never
+ * the token's alone; `none` and HMAC never verify).
  *
- * uses `jose.createLocalJWKSet` so verification is purely local once
- * the JWKS document has been fetched and cached. The cache is preloaded from `KeyValueStore`
- * on cold-start (slot `jwks_cache`) and refreshed on TTL miss, or once when the token's `kid` is not in
- * the cached set (a rotated key; rate-limited by a cooldown); on persistent network failure
- * the stale-while-error fallback keeps verification working until the cached doc itself expires.
+ * The key set is fetched once and kept (also across cold starts, in storage) for `jwksTtlMs`
+ * (`offlineMaxAgeSeconds`); within that age verification needs no network. An older set is fetched
+ * again; while it cannot be (offline) the result is `{ ok: false, reason: 'keys_expired' }`. A token
+ * whose `kid` is not in the set refreshes it once (a rotated key; rate-limited by a cooldown).
  */
-  async verifyAccessToken(token: string): Promise<{ ok: true; payload: Record<string, unknown> } | { ok: false; reason: string }> {
+  async verifyAccessToken(token: string): Promise<VerifyAccessTokenResult> {
     if (this.expectedIssuer === '') return { ok: false, reason: 'missing_issuer' };
     try {
-      const cache = await this.getOrCreateJwksCache();
+      const cache = await this.issuerKeys();
       const result = await cache.withKeyRotationRetry((keySet) =>
         jwtVerify(token, keySet, {
           issuer: this.expectedIssuer,
-          audience: this.expectedAudience,
           algorithms: [...ALLOWED_SIGNING_ALGORITHMS],
+          requiredClaims: ['exp'],
         }),
       );
+      const { aud } = result.payload;
+      const audiences = aud === undefined ? [] : Array.isArray(aud) ? aud : [aud];
+      if (!audiences.includes(this.expectedAudience)) {
+        return { ok: false, reason: 'audience_mismatch' };
+      }
       return { ok: true, payload: result.payload as Record<string, unknown> };
     } catch (err) {
+      if (err instanceof KeysExpiredError) return { ok: false, reason: 'keys_expired' };
       return { ok: false, reason: err instanceof Error ? err.message : 'verify failed' };
     }
   }
@@ -834,7 +863,7 @@ export class TokenRuntime {
   private async verifyIdToken(idToken: string, userId: string): Promise<boolean> {
     if (this.expectedIssuer === '') return false;
     try {
-      const cache = await this.getOrCreateJwksCache();
+      const cache = await this.issuerKeys();
       const result = await cache.withKeyRotationRetry((keySet) =>
         jwtVerify(idToken, keySet, {
           issuer: this.expectedIssuer,
@@ -1012,7 +1041,7 @@ export class TokenRuntime {
       }
       const doc = ((await response.json().catch(() => null)) ?? {}) as Record<string, unknown>;
       const issuer = doc.issuer;
-      if (typeof issuer !== 'string' || issuer.replace(/\/$/, '') !== this.expectedIssuer.replace(/\/$/, '')) {
+      if (typeof issuer !== 'string' || issuer !== this.expectedIssuer) {
         throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'discovery_untrusted' }, false);
       }
       const metadata: IssuerMetadata = {};
@@ -1126,6 +1155,20 @@ export class TokenRuntime {
     );
   }
 
+  /**
+   * The expected issuer's key set, no older than `jwksTtlMs`: a set past that age is fetched again,
+   * and when the fetch fails the old set is not used (`KeysExpiredError`).
+   */
+  private async issuerKeys(): Promise<JwksCache> {
+    const cache = await this.getOrCreateJwksCache();
+    await cache.getKeySet();
+    const held = cache.peek();
+    if (held === null || this.now() - held.fetchedAt >= this.jwksTtlMs) {
+      throw new KeysExpiredError('keys_expired');
+    }
+    return cache;
+  }
+
   private async getOrCreateJwksCache(): Promise<JwksCache> {
     if (this.jwksCache) return this.jwksCache;
     const key = await this.resolveJwksKey();
@@ -1142,6 +1185,7 @@ export class TokenRuntime {
     }
     this.jwksCache = createJwksCache({
       ttlMs: this.jwksTtlMs,
+      now: this.now,
       fetchJwks: async () => {
         const response = await this.http.fetch(await this.currentJwksUri(), {
           method: 'GET',
@@ -1252,7 +1296,10 @@ export class TokenRuntime {
         dpopSession: this.dpopSession,
       });
       if (!dResult.ok) {
-        return this.handleDpopRefreshFailure(dResult.error, opts.duringRestore ?? false, epoch);
+        const endedMeanwhile = epoch !== this.sessionEpoch;
+        const handled = await this.handleDpopRefreshFailure(dResult.error, opts.duringRestore ?? false, epoch);
+        await this.endUnusableAnswer(dResult.unusableAnswerRefreshToken, kind, epoch, endedMeanwhile);
+        return handled;
       }
       return this.completeRefresh(dResult.tokens, opts.duringRestore ?? false, epoch, kind);
     }
@@ -1283,7 +1330,9 @@ export class TokenRuntime {
         };
       }
       if (this.isAuthError(result.error)) {
+        const endedMeanwhile = epoch !== this.sessionEpoch;
         await this.clearIfCurrent(epoch, result.error);
+        await this.endUnusableAnswer('unusableAnswerRefreshToken' in result ? result.unusableAnswerRefreshToken : undefined, kind, epoch, endedMeanwhile);
         return false;
       }
       return this.scheduleRetry(result.error, opts.duringRestore ?? false, epoch);
@@ -1331,6 +1380,26 @@ export class TokenRuntime {
       this.dispatch({ type: 'RESTORE_SUCCESS', user: this.currentUser, session: this.currentSession });
     }
     return true;
+  }
+
+  /**
+   * End the refresh token of a 2xx refresh answer the SDK could not use (no access token), after the
+   * local clear: the server rotated to it, so left alone it would stay valid until it expires. A
+   * client session revokes it (RFC 7009) without waiting; when the session had already ended (a
+   * sign-out waits for this refresh) the outcome is awaited and kept for that sign-out. A first-party
+   * session cannot be ended without the access token the answer lacks; a body with no readable refresh
+   * token sends nothing.
+   */
+  private async endUnusableAnswer(
+    rotated: string | undefined,
+    kind: SessionKind | null,
+    epoch: number,
+    endedMeanwhile: boolean,
+  ): Promise<void> {
+    if (rotated === undefined || kind !== 'client') return;
+    const end = this.endIssuedTokens({ access_token: '', token_type: '', expires_in: 0, refresh_token: rotated }, kind, endedMeanwhile ? epoch : undefined);
+    if (endedMeanwhile) await end;
+    else void end.catch(() => undefined);
   }
 
   private isAuthError(error: AuthError): boolean {

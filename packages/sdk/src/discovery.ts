@@ -32,7 +32,7 @@
  */
 
 import { OAUTH_AUTHORIZATION_ENDPOINT_UNRESOLVED, OAUTH_DISCOVERY_UNTRUSTED_ISSUER } from './errors.js';
-import { resolveExpectedIssuer, stripTrailingSlash } from './internal/issuer.js';
+import { resolveExpectedIssuer } from './internal/issuer.js';
 import type { SdkError, VerifyResult } from './types.js';
 
 const DEFAULT_BASE_URL = 'https://api.rakomi.com';
@@ -95,14 +95,15 @@ export function deriveAuthorizationEndpointFallback(baseUrl: string): string {
  * own docstring for why: the platform's issuer is frozen to the same constant across every
  * physical deployment, so a `baseUrl` pointed at any rakomi.com-family or local-dev host must
  * still expect that constant, never `baseUrl` itself). Only for a genuinely bound custom domain
- * does the expected value become `baseUrl` itself. Either way, the comparison against the
- * discovery document's actual `issuer` claim is STRICT string equality after normalizing away a
- * single trailing slash on each side — never a prefix/suffix/substring match, which would let
+ * does the expected value become `baseUrl` itself (one trailing slash of `baseUrl` dropped). Either
+ * way, the comparison against the discovery document's actual `issuer` claim is STRICT string
+ * equality — a trailing slash on the document's `issuer` names another issuer, and the comparison is
+ * never a prefix/suffix/substring match, which would let
  * `https://acme.com.attacker.test` (or an issuer that is merely a path-prefix of the expectation,
  * e.g. claiming `/prod` while served from `/staging`) pass as legitimate.
  */
 export function discoveryIssuerMatchesBaseUrl(issuer: string, baseUrl: string): boolean {
-  return stripTrailingSlash(issuer) === resolveExpectedIssuer(baseUrl);
+  return issuer === resolveExpectedIssuer(baseUrl);
 }
 
 /**
