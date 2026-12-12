@@ -1,3 +1,7 @@
+## 0.6.4 — 2026-12-12
+
+- Fix: the CLI retries once with the server's nonce when the token endpoint answers the RFC 9449 §8 challenge (`400 use_dpop_nonce` with a `DPoP-Nonce` header). Before, only the resource-server form (401) was recognised, so a login or silent refresh against a DPoP nonce-enforcing token endpoint failed instead of retrying.
+
 ## 0.6.3 — 2026-12-09
 
 - Internal dependency updates.

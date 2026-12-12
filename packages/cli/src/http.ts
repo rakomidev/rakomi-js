@@ -252,16 +252,21 @@ async function performOnce<T>(deps: HttpDeps, req: HttpRequest, dpopNonce?: stri
   }
 }
 
-/** `true` iff `result` is the RFC 9449 §8 server-nonce challenge shape: a 401 `auth/invalid_dpop_proof`
- * carrying a non-empty `DPoP-Nonce` response header. The internal `rfc_error:'use_dpop_nonce'` audit tag
- * is NEVER serialized into the HTTP response body — `error.code` is the SAME `auth/invalid_dpop_proof`
- * for every DPoP rejection reason, so the header is the ONLY reliable signal (verified server-side:
- * `dpop-token-binding.ts`/`error-handler.ts`). */
+/** `true` iff `result` is an RFC 9449 §8 server-nonce challenge carrying a non-empty `DPoP-Nonce` response
+ * header, in either of the server's two shapes:
+ * - a resource server: 401 with the project envelope `error.code` `auth/invalid_dpop_proof` (the code is the
+ *   same for every DPoP rejection reason, so the header is the signal there);
+ * - the authorization server (`/oauth/token`): 400 with the RFC 6749 §5.2 envelope `error: 'use_dpop_nonce'`
+ *   (RFC 9449 §8; standards audit 2026-12 ADV-11). A 401 with that string is accepted too.
+ * Any other error code is not a nonce challenge, even with the header present. */
 function isDpopNonceChallenge(result: HttpResult<unknown>): string | undefined {
-  if (result.status !== 401) return undefined;
-  if (errorCode(result.body) !== 'auth/invalid_dpop_proof') return undefined;
   const nonce = result.headers.get('dpop-nonce');
-  return nonce && nonce.length > 0 ? nonce : undefined;
+  if (!nonce || nonce.length === 0) return undefined;
+  if (result.status === 401 && errorCode(result.body) === 'auth/invalid_dpop_proof') return nonce;
+  const body = result.body as { error?: unknown } | null;
+  const oauthCode = typeof body === 'object' && body !== null && typeof body.error === 'string' ? body.error : undefined;
+  if ((result.status === 400 || result.status === 401) && oauthCode === 'use_dpop_nonce') return nonce;
+  return undefined;
 }
 
 /** One attempt through the whole DPoP-nonce-retry machinery — extracted so `request()` below can

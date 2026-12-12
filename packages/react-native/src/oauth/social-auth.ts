@@ -11,13 +11,17 @@
  * No `WebView` (codebase guard the project lint guards enforces).
  */
 
-import type { AuthError, HttpClient } from '@rakomi/sdk-core';
+import type { AuthError, BuildAuthorizationUrlInput, HttpClient } from '@rakomi/sdk-core';
 import {
+  AUTH_TIME_CLOCK_TOLERANCE_SECONDS,
+  authTimeMaxAgeFailure,
   buildAuthorizationUrl,
   consumeState,
+  decodeJwtPayload,
   discoveryOriginFor,
   exchangeAuthCode,
   generatePkce,
+  InvalidAuthorizationParameterError,
   issuerDiscoveryUrls,
   issueState,
   parseOAuthCallbackError,
@@ -25,6 +29,7 @@ import {
 } from '@rakomi/sdk-core';
 
 import type { DpopSession } from '../internal/dpop-session.js';
+import { isHttpsOrLocalhost } from '../internal/https-endpoint.js';
 import { isHttpsRedirect } from '../native/https-callback.js';
 import type { NativeAuthAdapter } from '../native/types.js';
 import { nativeRedirectUriError, redirectMatches } from './native-redirect.js';
@@ -33,6 +38,11 @@ export interface StartSocialSignInInput {
   adapter: NativeAuthAdapter;
   http: HttpClient;
   authorizationEndpoint: string;
+  /**
+   * The token endpoint. An absolute URL must be https (plain http only on `localhost` /
+   * `127.0.0.1`); a relative one is resolved by `http` against its base URL. With `maxAge` it must
+   * be absolute, because the `auth_time` check reads the ID token from its response.
+   */
   tokenEndpoint: string;
   clientId: string;
   redirectUri: string;
@@ -45,7 +55,27 @@ export interface StartSocialSignInInput {
   expectedIssuer: string;
   provider: string;
   scope?: string;
-  acrValues?: string;
+  /**
+   * Authentication Context Class References to request (`acr_values`), e.g. `['aal2']` to ask
+   * for a second factor. An array is sent space-separated; empty values are not sent.
+   */
+  acrValues?: string | readonly string[] | null;
+  /** OpenID Connect `prompt`, e.g. `'login'` to make the user authenticate again. `null` is not sent. */
+  prompt?: string | null;
+  /**
+   * `max_age` in seconds since the user last authenticated. Rakomi treats `0` like
+   * `prompt: 'login'`: a sign-in from the last 5 minutes is accepted, an older one is asked again.
+   * Must be a non-negative integer, otherwise the sign-in fails with `INVALID_CONFIG` before the
+   * browser opens, and so does a `scope` without `openid` (the ID token carries `auth_time`). The ID
+   * token of the code exchange must then carry an `auth_time` within `maxAge` (5 minutes for `0`)
+   * plus one minute, and not more than one minute in the future; otherwise the outcome is
+   * `SIGN_IN_FAILED` (`id_token_auth_time_missing`, `id_token_auth_time_too_old`,
+   * `id_token_auth_time_future`, `id_token_missing`, or `id_token_verify_failed` when its `iss`,
+   * `aud` or `azp` does not name this issuer and client) and the issued refresh token is revoked.
+   * This check guards the app's own state only: your server checks `auth_time` and `acr` on the
+   * token it verifies.
+   */
+  maxAge?: number | null;
   preferEphemeralSession?: boolean;
   /**
  * Optional DPoP binding handle (opt-in at issuance). When supplied, a fresh RFC 9449 proof is
@@ -64,7 +94,18 @@ export type SocialSignInOutcome =
       ok: true;
       tokens: { access_token: string; refresh_token?: string; id_token?: string; expires_in: number; token_type: string };
     }
-  | { ok: false; error: AuthError };
+  | {
+      ok: false;
+      error: AuthError;
+      /**
+       * Set when the sign-in was refused after tokens were issued and the issued refresh token could
+       * not be revoked: `INVALID_CONFIG` (`revocation_endpoint_missing`, `revocation_endpoint_insecure`,
+       * `discovery_untrusted`) or
+       * `NETWORK_ERROR` (`discovery_unavailable`, `revocation_unavailable`). The token then stays
+       * valid until it expires.
+       */
+      revocationError?: AuthError;
+    };
 
 const PKCE_STORAGE_KEY = 'rakomi.oauth.pkce.in-flight';
 
@@ -103,6 +144,18 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
     };
   }
 
+  try {
+    buildAuthorizationUrl(authorizationUrlInput(input, 'state', 'challenge'));
+  } catch (e) {
+    if (!(e instanceof InvalidAuthorizationParameterError)) throw e;
+    return { ok: false, error: { code: 'INVALID_CONFIG', message: e.message } };
+  }
+
+  const tokenEndpointError = tokenEndpointConfigError(input.tokenEndpoint, input.maxAge != null);
+  if (tokenEndpointError !== undefined) {
+    return { ok: false, error: { code: 'INVALID_CONFIG', message: tokenEndpointError } };
+  }
+
   const pkce = await generatePkce(adapter.crypto);
 
   const state = await issueState(adapter.crypto, adapter.storage);
@@ -110,19 +163,9 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
   const pkceRecord = JSON.stringify({ codeVerifier: pkce.codeVerifier });
   await adapter.storage.setItem(PKCE_STORAGE_KEY, pkceRecord, { keychainAccessible: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY' });
 
-  const authUrl = buildAuthorizationUrl({
-    authorizationEndpoint: input.authorizationEndpoint,
-    clientId: input.clientId,
-    redirectUri: input.redirectUri,
-    state: state.state,
-    codeChallenge: pkce.codeChallenge,
-    codeChallengeMethod: 'S256',
-    scope: input.scope,
-    provider: input.provider,
-    acrValues: input.acrValues,
-  });
+  const authUrl = buildAuthorizationUrl(authorizationUrlInput(input, state.state, pkce.codeChallenge));
 
-  const issRequired = issuerRequiresIss(http, input.expectedIssuer, input.tokenEndpoint);
+  const issuerMetadata = readIssuerMetadata(http, input.expectedIssuer, input.tokenEndpoint);
 
   const result = await adapter.browser.openAuthSession(authUrl, input.redirectUri, {
     preferEphemeralSession: input.preferEphemeralSession ?? true,
@@ -143,7 +186,7 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
   }
 
   const url = result.url;
-  const parsed = parseCallback(url, input.redirectUri, input.expectedIssuer, await issRequired);
+  const parsed = parseCallback(url, input.redirectUri, input.expectedIssuer, (await issuerMetadata).issRequired);
   if (!parsed.ok) {
     await adapter.storage.removeItem(PKCE_STORAGE_KEY).catch(() => undefined);
     return { ok: false, error: parsed.error };
@@ -206,6 +249,22 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
     await input.dpopSession.observeTokenType(exchange.tokens.token_type, dpopProof !== undefined);
   }
 
+  if (input.maxAge != null) {
+    const idToken = typeof exchange.tokens.id_token === 'string' && exchange.tokens.id_token !== '' ? exchange.tokens.id_token : undefined;
+    const payload = idToken === undefined ? undefined : decodeJwtPayload(idToken);
+    const failure =
+      idToken === undefined
+        ? 'missing'
+        : payload == null || !idTokenNamesThisClient(payload, input.expectedIssuer, input.clientId)
+          ? 'verify_failed'
+          : authTimeMaxAgeFailure(payload['auth_time'], input.maxAge, Math.floor(Date.now() / 1000), AUTH_TIME_CLOCK_TOLERANCE_SECONDS);
+    if (failure !== undefined) {
+      const error: AuthError = { code: 'SIGN_IN_FAILED', message: `id_token_${failure}` };
+      const revocationError = await revokeRefreshToken(http, (await issuerMetadata).revocation, exchange.tokens.refresh_token, input.clientId);
+      return revocationError === undefined ? { ok: false, error } : { ok: false, error, revocationError };
+    }
+  }
+
   return {
     ok: true,
     tokens: {
@@ -219,18 +278,72 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
 }
 
 /**
- * Whether a callback without `iss` is refused (RFC 9207): the issuer's discovery document (RFC 8414,
- * then OpenID Connect form) announces `authorization_response_iss_parameter_supported`. A document
- * that cannot be read, or that names another issuer, fails closed (`true`), as in the Swift and
- * Flutter SDKs. A platform-family issuer's document is read from the deployment the token endpoint
- * belongs to (a relative token endpoint is resolved by `http` against its base URL). Never rejects.
+ * OpenID Connect Core §3.1.3.7 items 2 to 4 on the ID token's claims: `iss` is the expected issuer,
+ * `aud` contains this client, and `azp` names this client when `aud` names more than one party
+ * (and whenever present), as the token runtime checks them with the signature.
  */
-async function issuerRequiresIss(http: HttpClient, expectedIssuer: string, tokenEndpoint: string): Promise<boolean> {
+function idTokenNamesThisClient(payload: Record<string, unknown>, expectedIssuer: string, clientId: string): boolean {
+  if (typeof payload['iss'] !== 'string' || !sameIssuer(payload['iss'], expectedIssuer)) return false;
+  const aud = payload['aud'];
+  const audiences = typeof aud === 'string' ? [aud] : Array.isArray(aud) ? aud : [];
+  if (!audiences.includes(clientId)) return false;
+  if ((audiences.length > 1 || 'azp' in payload) && payload['azp'] !== clientId) return false;
+  return true;
+}
+
+interface IssuerMetadata {
+  /** Whether a callback without `iss` is refused (RFC 9207). */
+  issRequired: boolean;
+  /**
+   * The issuer's RFC 7009 `revocation_endpoint` (https, plain http only on localhost), or why there
+   * is none to use.
+   */
+  revocation: { endpoint: string } | { error: AuthError };
+}
+
+const DISCOVERY_UNAVAILABLE: AuthError = { code: 'NETWORK_ERROR', message: 'discovery_unavailable' };
+const DISCOVERY_UNTRUSTED: AuthError = { code: 'INVALID_CONFIG', message: 'discovery_untrusted' };
+
+function authorizationUrlInput(input: StartSocialSignInInput, state: string, codeChallenge: string): BuildAuthorizationUrlInput {
+  return {
+    authorizationEndpoint: input.authorizationEndpoint,
+    clientId: input.clientId,
+    redirectUri: input.redirectUri,
+    state,
+    codeChallenge,
+    codeChallengeMethod: 'S256',
+    scope: input.scope,
+    provider: input.provider,
+    acrValues: input.acrValues,
+    prompt: input.prompt,
+    maxAge: input.maxAge,
+  };
+}
+
+/** Why `tokenEndpoint` cannot be used, or `undefined` when it can. */
+function tokenEndpointConfigError(tokenEndpoint: string, maxAgeRequested: boolean): string | undefined {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(tokenEndpoint)) {
+    return isHttpsOrLocalhost(tokenEndpoint) ? undefined : 'tokenEndpoint must be https (plain http only on localhost)';
+  }
+  return maxAgeRequested ? 'tokenEndpoint must be an absolute URL when maxAge is set (https, plain http only on localhost)' : undefined;
+}
+
+/**
+ * Reads the issuer's discovery document (RFC 8414, then OpenID Connect form). A callback without
+ * `iss` is refused (RFC 9207) when it announces `authorization_response_iss_parameter_supported`;
+ * a document that cannot be read or that names another issuer fails closed (`issRequired: true`),
+ * as in the Swift and Flutter SDKs. A `revocation_endpoint` that is not https (plain http only on
+ * localhost; the rule sign-out applies) is never sent a token, and changes nothing else: the
+ * document's own `iss` announcement still decides. A platform-family issuer's document is read from the deployment
+ * the token endpoint belongs to (a relative token endpoint is resolved by `http` against its base
+ * URL). Never rejects.
+ */
+async function readIssuerMetadata(http: HttpClient, expectedIssuer: string, tokenEndpoint: string): Promise<IssuerMetadata> {
   let urls: string[];
   try {
     urls = discoveryUrlsFor(expectedIssuer, tokenEndpoint);
   } catch {
-    return true;
+    return { issRequired: true, revocation: { error: DISCOVERY_UNAVAILABLE } };
   }
   for (const url of urls) {
     let response: Response;
@@ -240,12 +353,47 @@ async function issuerRequiresIss(http: HttpClient, expectedIssuer: string, token
       continue;
     }
     if (response.status === 404) continue;
-    if (!response.ok) return true;
+    if (!response.ok) return { issRequired: true, revocation: { error: DISCOVERY_UNAVAILABLE } };
     const doc = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-    if (typeof doc?.['issuer'] !== 'string' || !sameIssuer(doc['issuer'], expectedIssuer)) return true;
-    return doc['authorization_response_iss_parameter_supported'] === true;
+    if (typeof doc?.['issuer'] !== 'string' || !sameIssuer(doc['issuer'], expectedIssuer)) {
+      return { issRequired: true, revocation: { error: DISCOVERY_UNTRUSTED } };
+    }
+    const issRequired = doc['authorization_response_iss_parameter_supported'] === true;
+    const revocation = doc['revocation_endpoint'];
+    if (revocation === undefined || revocation === null) {
+      return { issRequired, revocation: { error: { code: 'INVALID_CONFIG', message: 'revocation_endpoint_missing' } } };
+    }
+    if (!isHttpsOrLocalhost(revocation)) {
+      return { issRequired, revocation: { error: { code: 'INVALID_CONFIG', message: 'revocation_endpoint_insecure' } } };
+    }
+    return { issRequired, revocation: { endpoint: revocation } };
   }
-  return true;
+  return { issRequired: true, revocation: { error: DISCOVERY_UNAVAILABLE } };
+}
+
+/**
+ * RFC 7009 revocation of a refresh token the sign-in will not hand out: left alone it would stay
+ * valid until it expires. Returns why it could not be revoked (no usable revocation endpoint, no
+ * 2xx answer), or `undefined` when it was revoked or none was issued. Never rejects.
+ */
+async function revokeRefreshToken(
+  http: HttpClient,
+  revocation: IssuerMetadata['revocation'],
+  refreshToken: string | undefined,
+  clientId: string,
+): Promise<AuthError | undefined> {
+  if (refreshToken === undefined || refreshToken === '') return undefined;
+  if ('error' in revocation) return revocation.error;
+  try {
+    const response = await http.fetch(revocation.endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token: refreshToken, token_type_hint: 'refresh_token', client_id: clientId }).toString(),
+    });
+    return response.ok ? undefined : { code: 'NETWORK_ERROR', message: 'revocation_unavailable' };
+  } catch {
+    return { code: 'NETWORK_ERROR', message: 'revocation_unavailable' };
+  }
 }
 
 function discoveryUrlsFor(issuer: string, tokenEndpoint: string): string[] {

@@ -142,7 +142,10 @@ export function generateState(): string {
  *
  * Throws a `RakomiError` (`oauth/invalid_request`) when `redirectUri` does not have a shape an
  * OAuth client can register (https; http only on a loopback host; a reverse-DNS private-use
- * scheme; no fragment, no wildcard).
+ * scheme; no fragment, no wildcard), when `authorizationEndpoint` has a fragment (RFC 6749 §3.1),
+ * when `maxAge` is not a non-negative integer, and when `prompt` contains `none` together with
+ * another value or with `offlineAccess` (which adds `consent`): OpenID Connect Core §3.1.2.1
+ * makes `none` with any other value an error.
  */
 export function buildAuthorizeUrl(options: AuthorizeUrlOptions): string {
   assertRedirectUri(options.redirectUri);
@@ -153,6 +156,9 @@ export function buildAuthorizeUrl(options: AuthorizeUrlOptions): string {
     scope = `${scope} offline_access`;
   }
 
+  if (options.authorizationEndpoint?.includes('#')) {
+    throw new RakomiError(OAUTH_INVALID_REQUEST('authorizationEndpoint must not have a fragment'));
+  }
   const url = options.authorizationEndpoint
     ? new URL(options.authorizationEndpoint)
     : new URL('/oauth/authorize', baseUrl);
@@ -163,8 +169,28 @@ export function buildAuthorizeUrl(options: AuthorizeUrlOptions): string {
   url.searchParams.set('state', options.state);
   url.searchParams.set('code_challenge', options.codeChallenge);
   url.searchParams.set('code_challenge_method', 'S256');
-  if (options.offlineAccess === true) {
-    url.searchParams.set('prompt', 'consent');
+  if (options.acrValues != null) {
+    const list: readonly unknown[] = typeof options.acrValues === 'string' ? [options.acrValues] : options.acrValues;
+    const acr = list.flatMap((v) => (typeof v === 'string' ? v.split(/\s+/) : [])).filter((v) => v.length > 0);
+    if (acr.length > 0) url.searchParams.set('acr_values', acr.join(' '));
+  }
+  const prompt = (options.prompt ?? '').split(/\s+/).filter((v) => v.length > 0);
+  if (options.offlineAccess === true && !prompt.includes('consent')) prompt.push('consent');
+  if (prompt.includes('none') && prompt.length > 1) {
+    throw new RakomiError(
+      OAUTH_INVALID_REQUEST(
+        options.offlineAccess === true
+          ? 'prompt=none cannot be combined with offlineAccess, which asks for prompt=consent'
+          : 'prompt=none cannot be combined with other prompt values',
+      ),
+    );
+  }
+  if (prompt.length > 0) url.searchParams.set('prompt', prompt.join(' '));
+  if (options.maxAge != null) {
+    if (!Number.isSafeInteger(options.maxAge) || options.maxAge < 0) {
+      throw new RakomiError(OAUTH_INVALID_REQUEST('maxAge must be a non-negative integer number of seconds'));
+    }
+    url.searchParams.set('max_age', String(options.maxAge));
   }
   return url.toString();
 }

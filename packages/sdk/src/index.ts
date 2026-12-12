@@ -188,7 +188,9 @@ export {
   TokenExchangeError,
   TokenExchangeInvalidClientError,
   TokenExchangeInvalidGrantError,
+  TokenExchangeInvalidRequestError,
   TokenExchangeInvalidScopeError,
+  TokenExchangePlanUpgradeRequiredError,
   TokenExchangeRateLimitedError,
   TokenExchangeUnauthorizedClientError,
 } from './token-exchange.js';

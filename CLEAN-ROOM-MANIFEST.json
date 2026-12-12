@@ -29,14 +29,14 @@
   "packages": [
     {
       "name": "@rakomi/node",
-      "version": "0.18.0",
+      "version": "0.19.0",
       "tagPrefix": "sdk",
       "emittedSymbols": [],
       "fileCount": 40
     },
     {
       "name": "@rakomi/react",
-      "version": "0.17.0",
+      "version": "0.18.0",
       "tagPrefix": "react",
       "emittedSymbols": [
         "GA_LOCALES",
@@ -58,18 +58,18 @@
         "readableTextOn",
         "relativeLuminance"
       ],
-      "fileCount": 103
+      "fileCount": 104
     },
     {
       "name": "@rakomi/react-native",
-      "version": "0.15.0",
+      "version": "0.16.0",
       "tagPrefix": "react-native",
       "emittedSymbols": [],
-      "fileCount": 38
+      "fileCount": 39
     },
     {
       "name": "@rakomi/sdk-core",
-      "version": "0.15.0",
+      "version": "0.16.0",
       "tagPrefix": "sdk-core",
       "emittedSymbols": [
         "GA_LOCALES",
@@ -90,7 +90,7 @@
         "validatePrivateUseScheme",
         "validateRedirectUriShape"
       ],
-      "fileCount": 40
+      "fileCount": 41
     },
     {
       "name": "create-rakomi-app",
@@ -101,7 +101,7 @@
     },
     {
       "name": "rakomi",
-      "version": "0.6.3",
+      "version": "0.6.4",
       "tagPrefix": "cli",
       "emittedSymbols": [],
       "fileCount": 37
@@ -178,7 +178,7 @@
     },
     {
       "path": "packages/cli/src/http.ts",
-      "sha256": "sha256:c14168572cd3e871c08f5a7636922f305508879ed41a696c3a2a2cdc1cc88266"
+      "sha256": "sha256:9676f9b55fe0cb482a0910162e5ff4d811125c7f36828446372da676411e4cc8"
     },
     {
       "path": "packages/cli/src/index.ts",
@@ -385,6 +385,10 @@
       "sha256": "sha256:b2b53e16e2eaf271dc9705f1062534d570ff6084ed27afdddfd877e2be7fde45"
     },
     {
+      "path": "packages/react-native/src/internal/https-endpoint.ts",
+      "sha256": "sha256:8fe935244761cb221c2298b15642041b41be249d6427149753c7895fd5473a2f"
+    },
+    {
       "path": "packages/react-native/src/internal/magic-link-request-memory.ts",
       "sha256": "sha256:adf29d45113fac59401c263f542fbc4d2a64faa8500c11dfc908ef390fd7a549"
     },
@@ -398,7 +402,7 @@
     },
     {
       "path": "packages/react-native/src/internal/token-runtime.ts",
-      "sha256": "sha256:023ed468da0c3a1768d3293835fbf13ea72a698628e67047db9ee78bd89f199d"
+      "sha256": "sha256:8f352ae88becbc265b89f4d0064830fdbb7bfbc34f4e2162b7918923a34355dd"
     },
     {
       "path": "packages/react-native/src/internal/webhook-verify.ts",
@@ -450,7 +454,7 @@
     },
     {
       "path": "packages/react-native/src/oauth/social-auth.ts",
-      "sha256": "sha256:6d4868ad2eb3fd48f7bff9941ecafea886cd2ee9497e6e1d6cdf29d827a9562a"
+      "sha256": "sha256:026b6f53df81a12eed9d187f5bbbc02448a4f6eedead648d2700a1f61ca1a5e2"
     },
     {
       "path": "packages/react/src/_inlined-symbols.ts",
@@ -546,7 +550,7 @@
     },
     {
       "path": "packages/react/src/context.tsx",
-      "sha256": "sha256:12a08fd2f00e468862127914bfed167bfc51cc81eff65f870d0b94d96962647d"
+      "sha256": "sha256:403315a89e473c7ea61e9018e0e66fed5335b231455b479807cdcbc8cbd2009b"
     },
     {
       "path": "packages/react/src/event-log.ts",
@@ -714,7 +718,7 @@
     },
     {
       "path": "packages/react/src/index.ts",
-      "sha256": "sha256:51586df1bc8a425126e49915f70ef6dc8da002a51667af231791632fb86d8875"
+      "sha256": "sha256:8c213eab8006d452881ac5ab8bac69cfbc1976a195f1c4b7f8a7cb4e7e768f39"
     },
     {
       "path": "packages/react/src/internal/auth-error-boundary.tsx",
@@ -762,7 +766,7 @@
     },
     {
       "path": "packages/react/src/oauth/authorize.ts",
-      "sha256": "sha256:b1580c6971f9ebd8e3aecff291c49cc74669a57d8914c891f98eb39bf969a448"
+      "sha256": "sha256:ca41dd66a77035e14a23dc9e8a28994b423433ecef4e993032f4c7eea6765ace"
     },
     {
       "path": "packages/react/src/oauth/direct-auth.ts",
@@ -797,6 +801,10 @@
       "sha256": "sha256:8893e039115f0d244cc879a952dda8dc781fb27ad335efbca278737a295876f9"
     },
     {
+      "path": "packages/react/src/oauth/pending-max-age.ts",
+      "sha256": "sha256:601107ff571c18f730e3f5b899618825e79bc3abcdc5605ace09ca21349ec70a"
+    },
+    {
       "path": "packages/react/src/oauth/pkce.ts",
       "sha256": "sha256:9388241724291be5bc2fdfc6c67df289b6335e2aa1624aacdb25f9a2a086aeb1"
     },
@@ -810,7 +818,7 @@
     },
     {
       "path": "packages/react/src/oauth/sign-out.ts",
-      "sha256": "sha256:7628d666e7da95e9f16066464bd15b58e81e4626c464b784c176ec9d611991a2"
+      "sha256": "sha256:6c0acde35c235a6a6cd13a35d07a411fdd6bddcca92ca72ada22171968010853"
     },
     {
       "path": "packages/react/src/oauth/social-auth.ts",
@@ -850,7 +858,7 @@
     },
     {
       "path": "packages/react/src/types.ts",
-      "sha256": "sha256:40961cb2dc0fa0fd7dcfad5255db2196d12fda3d34a4d889438b76949d47bec6"
+      "sha256": "sha256:e11e1f5ca9b2edbfc301193a4f52e70832b046aa8cdca61428cc1866740f82dc"
     },
     {
       "path": "packages/react/src/utils/copy-to-clipboard.ts",
@@ -894,7 +902,7 @@
     },
     {
       "path": "packages/sdk-core/src/index.ts",
-      "sha256": "sha256:4817b0f36114a9d73422e9649d0d8efad236ef622b858c9ada1fd1f3dc0b11f2"
+      "sha256": "sha256:d0a3afdf8702aa630f737b4a024f405b8240c7cdf2d8812e7433e228ac736945"
     },
     {
       "path": "packages/sdk-core/src/internal/request-id.ts",
@@ -909,8 +917,12 @@
       "sha256": "sha256:ce8fdab7f20dc5ee936bec91b4e9b2c3bac5d5f82d0ba8ca04e805cfdb56cdfc"
     },
     {
+      "path": "packages/sdk-core/src/oauth/auth-time.ts",
+      "sha256": "sha256:b8f1a86a0ade869d976d437bed4c99a1474fc21e88c702488b0d4d0616cc72ff"
+    },
+    {
       "path": "packages/sdk-core/src/oauth/authorize.ts",
-      "sha256": "sha256:8ae63b7e0f69d062cecd66a160e39c0dea6b244b46c90147156824acd0bcbc2d"
+      "sha256": "sha256:c8d05c5fe6c4cbf69302aec21045e9248110c7264ecae2a6768ed23039f01c2e"
     },
     {
       "path": "packages/sdk-core/src/oauth/discovery.ts",
@@ -1090,7 +1102,7 @@
     },
     {
       "path": "packages/sdk/src/index.ts",
-      "sha256": "sha256:0add965d7a52b6545bcf3875b188886df4dd50cda190dd500a572709f7220824"
+      "sha256": "sha256:c4039dd7fd01438efa5f75c57fc4787d20e968c88fe8556d6b4dcf4bd87284f7"
     },
     {
       "path": "packages/sdk/src/internal/canonical-url.ts",
@@ -1146,7 +1158,7 @@
     },
     {
       "path": "packages/sdk/src/oauth.ts",
-      "sha256": "sha256:34f0db67e2f331e6c04ec9c3f72d4082885485423cd6752f764709780e9e7dd8"
+      "sha256": "sha256:c1096935d4857d2fc49c3de97f3d6564bf62b6cbec0ce91156002e3dba641b88"
     },
     {
       "path": "packages/sdk/src/rbac.ts",
@@ -1158,11 +1170,11 @@
     },
     {
       "path": "packages/sdk/src/token-exchange.ts",
-      "sha256": "sha256:dbc9dc7b679671ac52cbe0c0b02e62bea0ba0dca0c0122aaa7dcc87d84c83841"
+      "sha256": "sha256:f2c300b3b8e0a2547f9f8319eab064b282fabf67d21285c33cee787cdaaf6a36"
     },
     {
       "path": "packages/sdk/src/types.ts",
-      "sha256": "sha256:043562f1878a1de7bc8aa92a3e8864a12b681688abe13fa9bd96ceca33a61baf"
+      "sha256": "sha256:8fbab565a00eddf6c619c272f144af74afdd31f4fe712c1b21881acf5888cb54"
     },
     {
       "path": "packages/sdk/src/verify-dpop-binding.ts",
@@ -1178,7 +1190,7 @@
     },
     {
       "path": "packages/sdk/src/verify-token.ts",
-      "sha256": "sha256:c9d26f59fb8d61a2fc16d916d77212db9ab007081e96e5190cf21b6d51658ddc"
+      "sha256": "sha256:6e7cda103e3bcb42892f827f7e840c85ecb9c5f7bf5950d729e18cd732df0015"
     },
     {
       "path": "packages/sdk/src/verify-webhook.ts",

@@ -59,6 +59,7 @@ import {
 import type { BiometricGate } from '../native/types.js';
 import { type DpopRefreshError, refreshWithDpop } from './dpop-refresh.js';
 import type { DpopSession } from './dpop-session.js';
+import { isHttpsOrLocalhost } from './https-endpoint.js';
 
 function originOf(url: string): string | undefined {
   try {
@@ -84,6 +85,9 @@ function bytesToBase64Url(bytes: Uint8Array): string {
  * the app configures (`<RakomiProvider issuer>`); it is never derived from `baseUrl`.
  */
 export const RAKOMI_PLATFORM_AUDIENCE_DEFAULT = 'https://api.rakomi.com';
+
+/** The protected-header `typ` an access token must carry (RFC 9068 §2.1, §4). */
+export const ACCESS_TOKEN_JWT_TYP = 'at+jwt';
 
 const REFRESH_TOKEN_PREFIX = 'v1:';
 
@@ -153,17 +157,6 @@ type SessionKind = 'client' | 'first_party';
 
 function sessionKindOf(raw: string | null): SessionKind | null {
   return raw === 'client' || raw === 'first_party' ? raw : null;
-}
-
-function isHttpsOrLocalhost(raw: unknown): boolean {
-  if (typeof raw !== 'string') return false;
-  try {
-    const url = new URL(raw);
-    if (url.protocol === 'https:') return url.hostname !== '';
-    return url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
-  } catch {
-    return false;
-  }
 }
 
 function isTransientStatus(status: number): boolean {
@@ -768,7 +761,8 @@ export class TokenRuntime {
  * Verify an access token offline: signed by a key of the expected issuer's key set (taken from that
  * issuer's discovery document, never another issuer's), `iss` equal to the expected issuer, `aud`
  * present and naming the expected audience, `exp` present and not past, and an algorithm on the pinned list (the key's `alg`, never
- * the token's alone; `none` and HMAC never verify).
+ * the token's alone; `none` and HMAC never verify). Only a JWT typed as an access token (`typ` `at+jwt` or `application/at+jwt`,
+ * any case; RFC 9068 §4) verifies: an ID token, logout token or a JWT without `typ` signed by the same issuer is refused.
  *
  * The key set is fetched once and kept (also across cold starts, in storage) for `jwksTtlMs`
  * (`offlineMaxAgeSeconds`); within that age verification needs no network. An older set is fetched
@@ -784,6 +778,7 @@ export class TokenRuntime {
           issuer: this.expectedIssuer,
           algorithms: [...ALLOWED_SIGNING_ALGORITHMS],
           requiredClaims: ['exp'],
+          typ: ACCESS_TOKEN_JWT_TYP,
         }),
       );
       const { aud } = result.payload;

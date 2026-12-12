@@ -807,6 +807,27 @@ export interface AuthorizeUrlOptions {
    * token response: a grant exists only if a refresh token came back.
    */
   offlineAccess?: boolean;
+  /**
+   * Authentication Context Class References to request (`acr_values`), e.g. `['aal2']` to ask for
+   * a second factor. An array is sent space-separated; empty values are not sent. The values the
+   * issuer accepts are in its discovery document's `acr_values_supported`.
+   */
+  acrValues?: string | readonly string[] | null;
+  /**
+   * OpenID Connect `prompt`, e.g. `'login'` to make the user authenticate again. With
+   * `offlineAccess`, `consent` is added to it. `none` with any other value, or with
+   * `offlineAccess`, throws `oauth/invalid_request` (OpenID Connect Core §3.1.2.1). `null` is not
+   * sent.
+   */
+  prompt?: string | null;
+  /**
+   * `max_age` in seconds since the user last authenticated. Rakomi treats `0` like
+   * `prompt=login`: a sign-in from the last 5 minutes is accepted, an older one is asked again.
+   * Must be a non-negative integer; any other value throws `oauth/invalid_request`. This helper
+   * does not verify tokens: check `authTime` (and `acr`) on the token your server verifies.
+   * `null` is not sent.
+   */
+  maxAge?: number | null;
 }
 
 /** Token response from OAuth token endpoint. */

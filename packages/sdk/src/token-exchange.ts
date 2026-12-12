@@ -47,6 +47,14 @@ export class TokenExchangeError extends Error {
     this.description = description;
   }
 }
+/** RFC 8693 §2.2.2: the subject token is invalid, expired, revoked or not acceptable for exchange. */
+export class TokenExchangeInvalidRequestError extends TokenExchangeError {
+  constructor(description: string) { super('invalid_request', description); }
+}
+/** The tenant's plan does not include token exchange (HTTP 403 `plan_upgrade_required`; `error_uri` is the plans page). */
+export class TokenExchangePlanUpgradeRequiredError extends TokenExchangeError {
+  constructor(description: string) { super('plan_upgrade_required', description); }
+}
 export class TokenExchangeInvalidGrantError extends TokenExchangeError {
   constructor(description: string) { super('invalid_grant', description); }
 }
@@ -69,20 +77,23 @@ interface ExchangeContext {
   clientSecret: string;
 }
 
+const SUGGESTIONS: Readonly<Record<string, string>> = {
+  invalid_request:
+    'The subject token is not exchangeable, or the request is malformed. Confirm it is a live user access token (not an M2M, anonymous, or revoked token) and that the token types are access_token.',
+  plan_upgrade_required: 'Token exchange needs the Pro plan or higher; error_uri links to the plans page.',
+  invalid_grant: 'The tenant of this token cannot issue tokens right now (suspended).',
+  unauthorized_client:
+    "Confirm the OAuth client was registered with clientType='agent' and grantTypes=['urn:ietf:params:oauth:grant-type:token-exchange'].",
+  invalid_scope:
+    'Requested scope is empty after intersection with the user grant and agent allowlist. Reduce requested scopes or extend the agent allowlist.',
+  rate_limited: 'Per-agent_client / per-subject-token rate limit exceeded. Slow down or increase the limit on the dashboard.',
+};
+
 function makeError(code: string, description: string): SdkError {
   return {
     code: `token_exchange/${code}`,
     message: description,
-    suggestion:
-      code === 'invalid_grant'
-        ? 'The user token is not exchangeable. Confirm it is a freshly-issued user access token (not an M2M, anonymous, or already-delegated token).'
-        : code === 'unauthorized_client'
-          ? "Confirm the OAuth client was registered with clientType='agent' and grantTypes=['urn:ietf:params:oauth:grant-type:token-exchange']."
-          : code === 'invalid_scope'
-            ? 'Requested scope is empty after intersection with the user grant and agent allowlist. Reduce requested scopes or extend the agent allowlist.'
-            : code === 'rate_limited'
-              ? 'Per-agent_client / per-subject-token rate limit exceeded. Slow down or increase the limit on the dashboard.'
-              : 'See description; consult Starlight docs for token-exchange grant.',
+    suggestion: Object.hasOwn(SUGGESTIONS, code) ? SUGGESTIONS[code]! : 'See description; consult Starlight docs for token-exchange grant.',
     docs_url: 'https://docs.rakomi.dev/oauth/token-exchange',
   };
 }
@@ -185,6 +196,8 @@ export async function exchangeTokenOrThrow(
   if (result.ok) return result.data;
   const code = result.error.code.replace(/^token_exchange\//, '');
   switch (code) {
+    case 'invalid_request': throw new TokenExchangeInvalidRequestError(result.error.message);
+    case 'plan_upgrade_required': throw new TokenExchangePlanUpgradeRequiredError(result.error.message);
     case 'invalid_grant': throw new TokenExchangeInvalidGrantError(result.error.message);
     case 'unauthorized_client': throw new TokenExchangeUnauthorizedClientError(result.error.message);
     case 'invalid_scope': throw new TokenExchangeInvalidScopeError(result.error.message);

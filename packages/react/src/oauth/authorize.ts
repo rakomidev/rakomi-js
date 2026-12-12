@@ -1,13 +1,14 @@
 /**
  * Build an OAuth /authorize URL.
- * Pure function — no crypto, no fetch, no side effects.
+ * Pure function — no crypto, no fetch, no side effects. The URL itself comes from
+ * `@rakomi/sdk-core`'s `buildAuthorizationUrl`, the builder the Rakomi JS SDKs share.
  */
 
-import { assertRedirectUriShape } from '@rakomi/sdk-core';
+import { type AuthenticationRequestOptions, buildAuthorizationUrl } from '@rakomi/sdk-core';
 
 const DEFAULT_SCOPE = 'openid profile email';
 
-export interface AuthorizeUrlOptions {
+export interface AuthorizeUrlOptions extends AuthenticationRequestOptions {
   clientId: string;
   redirectUri: string;
   codeChallenge: string;
@@ -24,7 +25,9 @@ export interface AuthorizeUrlOptions {
 }
 
 /**
- * Build the full authorize URL with all required parameters.
+ * Build the full authorize URL with all required parameters, plus `acr_values`, `prompt` and
+ * `max_age` when set (an `acrValues` array is sent space-separated; unset or empty values are left
+ * out).
  *
  * Defaults to `${baseUrl}/oauth/authorize` when no `authorizationEndpoint` override is given —
  * unchanged from previous versions. Callers driving a real top-level browser navigation (a "Sign
@@ -32,24 +35,25 @@ export interface AuthorizeUrlOptions {
  * own `signIn()`, which does exactly that.
  *
  * Throws `InvalidRedirectUriError` when `redirectUri` does not have a shape an OAuth client can
- * register (https; http only on a loopback host; no fragment, no wildcard).
+ * register (https; http only on a loopback host; no fragment, no wildcard), and
+ * `InvalidAuthorizationParameterError` when `maxAge` is not a non-negative integer.
  */
 export function buildAuthorizeUrl(options: AuthorizeUrlOptions): string {
-  assertRedirectUriShape(options.redirectUri);
   const baseUrl = options.baseUrl ?? 'https://api.rakomi.com';
   const scope = Array.isArray(options.scope)
     ? options.scope.join(' ')
     : (options.scope ?? DEFAULT_SCOPE);
-
-  const url = options.authorizationEndpoint
-    ? new URL(options.authorizationEndpoint)
-    : new URL('/oauth/authorize', baseUrl);
-  url.searchParams.set('response_type', 'code');
-  url.searchParams.set('client_id', options.clientId);
-  url.searchParams.set('redirect_uri', options.redirectUri);
-  url.searchParams.set('scope', scope);
-  url.searchParams.set('state', options.state);
-  url.searchParams.set('code_challenge', options.codeChallenge);
-  url.searchParams.set('code_challenge_method', 'S256');
-  return url.toString();
+  return buildAuthorizationUrl({
+    authorizationEndpoint:
+      options.authorizationEndpoint ?? new URL('/oauth/authorize', baseUrl).toString(),
+    clientId: options.clientId,
+    redirectUri: options.redirectUri,
+    state: options.state,
+    codeChallenge: options.codeChallenge,
+    codeChallengeMethod: 'S256',
+    scope,
+    acrValues: options.acrValues,
+    prompt: options.prompt,
+    maxAge: options.maxAge,
+  });
 }
