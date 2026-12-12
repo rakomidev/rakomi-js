@@ -102,6 +102,12 @@ function retryAfterMsOf(header: string | null): number | undefined {
 export interface IssuerMetadataSource {
   /** The issuer's discovery document; throws `SignOutAttemptError`. Read once, then cached. */
   get(): Promise<IssuerMetadata>;
+  /**
+   * Whether an authorization response must carry `iss` (RFC 9207 §2.4): the document announces
+   * `authorization_response_iss_parameter_supported`, or it cannot be read or names another issuer
+   * (fail closed). An endpoint that is not https does not change it. Never rejects.
+   */
+  issParameterRequired(): Promise<boolean>;
 }
 
 /**
@@ -114,49 +120,61 @@ export function createIssuerMetadataSource(options: {
   baseUrl: string;
   fetch: SdkFetchFn;
 }): IssuerMetadataSource {
-  let cached: IssuerMetadata | null = null;
+  let cachedDocument: Record<string, unknown> | null = null;
+  /** The discovery document naming the configured issuer; throws `SignOutAttemptError`. */
+  async function document(): Promise<Record<string, unknown>> {
+    if (cachedDocument) return cachedDocument;
+    const issuer = options.issuer;
+    let lastError: unknown = null;
+    for (const url of issuerDiscoveryUrls(issuer, discoveryOriginFor(issuer, options.baseUrl))) {
+      let response: Response;
+      try {
+        response = await options.fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
+      } catch (err) {
+        lastError = err;
+        continue;
+      }
+      if (response.status === 404) continue;
+      if (!response.ok) {
+        lastError = new SignOutAttemptError({ code: 'NETWORK_ERROR', message: 'discovery_unavailable' }, true);
+        continue;
+      }
+      const doc = ((await response.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+      if (typeof doc['issuer'] !== 'string' || doc['issuer'] !== issuer) {
+        throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'discovery_untrusted' }, false);
+      }
+      cachedDocument = doc;
+      return doc;
+    }
+    if (lastError instanceof SignOutAttemptError) throw lastError;
+    throw new SignOutAttemptError(
+      { code: lastError === null ? 'INVALID_CONFIG' : 'NETWORK_ERROR', message: 'discovery_unavailable' },
+      lastError !== null,
+    );
+  }
   return {
     async get(): Promise<IssuerMetadata> {
-      if (cached) return cached;
-      const issuer = options.issuer;
-      let lastError: unknown = null;
-      for (const url of issuerDiscoveryUrls(issuer, discoveryOriginFor(issuer, options.baseUrl))) {
-        let response: Response;
-        try {
-          response = await options.fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
-        } catch (err) {
-          lastError = err;
-          continue;
-        }
-        if (response.status === 404) continue;
-        if (!response.ok) {
-          lastError = new SignOutAttemptError({ code: 'NETWORK_ERROR', message: 'discovery_unavailable' }, true);
-          continue;
-        }
-        const doc = ((await response.json().catch(() => null)) ?? {}) as Record<string, unknown>;
-        if (typeof doc['issuer'] !== 'string' || doc['issuer'] !== issuer) {
+      const doc = await document();
+      const metadata: IssuerMetadata = {};
+      for (const [name, field] of [
+        ['revocation_endpoint', 'revocationEndpoint'],
+        ['end_session_endpoint', 'endSessionEndpoint'],
+      ] as const) {
+        const value = doc[name];
+        if (value === undefined || value === null) continue;
+        if (!isHttpsOrLocalhost(value)) {
           throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'discovery_untrusted' }, false);
         }
-        const metadata: IssuerMetadata = {};
-        for (const [name, field] of [
-          ['revocation_endpoint', 'revocationEndpoint'],
-          ['end_session_endpoint', 'endSessionEndpoint'],
-        ] as const) {
-          const value = doc[name];
-          if (value === undefined || value === null) continue;
-          if (!isHttpsOrLocalhost(value)) {
-            throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'discovery_untrusted' }, false);
-          }
-          metadata[field] = value;
-        }
-        cached = metadata;
-        return metadata;
+        metadata[field] = value;
       }
-      if (lastError instanceof SignOutAttemptError) throw lastError;
-      throw new SignOutAttemptError(
-        { code: lastError === null ? 'INVALID_CONFIG' : 'NETWORK_ERROR', message: 'discovery_unavailable' },
-        lastError !== null,
-      );
+      return metadata;
+    },
+    async issParameterRequired(): Promise<boolean> {
+      try {
+        return (await document())['authorization_response_iss_parameter_supported'] === true;
+      } catch {
+        return true;
+      }
     },
   };
 }

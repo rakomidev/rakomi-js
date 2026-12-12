@@ -135,6 +135,33 @@ export interface SignInOptions {
   turnstileToken?: string;
   returnTo?: string;
   /**
+   * Redirect mode: the Authentication Context Class References to request (`acr_values`), e.g.
+   * `['aal2']` to ask for a second factor. An array is sent space-separated. The values the
+   * issuer accepts are in its discovery document's `acr_values_supported`. Asking for `aal2` does
+   * not enrol a second factor for a user who has none; see the multi-factor guide.
+   */
+  acrValues?: string | string[] | null;
+  /**
+   * Redirect mode: the OpenID Connect `prompt` value, e.g. `'login'` to make the user
+   * authenticate again even with a live hosted-login session; several values are space-separated.
+   * `none` with another value throws `InvalidAuthorizationParameterError` (OIDC Core §3.1.2.1).
+   * `null` is not sent.
+   */
+  prompt?: string | null;
+  /**
+   * Redirect mode: `max_age` in seconds — the longest time since the user last authenticated.
+   * Rakomi treats `0` like `prompt: 'login'`: a sign-in from the last 5 minutes is accepted,
+   * an older one is asked again. Must be a non-negative integer (at most 2^53 - 1); any other value
+   * throws `InvalidAuthorizationParameterError` before anything is stored or the browser navigates.
+   * The returned ID token must then carry an `auth_time` within `maxAge` (5 minutes for `0`) plus
+   * one minute, and not more than one minute in the future; otherwise the sign-in fails with
+   * `SIGN_IN_FAILED` (`id_token_auth_time_missing`, `id_token_auth_time_too_old`,
+   * `id_token_auth_time_future`, or `id_token_missing` when no ID token came back). It applies only
+   * to the sign-in that asked for it. This check is for the browser state only: your server checks `auth_time`
+   * and `acr` on the token it verifies.
+   */
+  maxAge?: number | null;
+  /**
  * Tenant-supplied metadata attached to the anonymous user row.
  * Only considered when mode === 'anonymous'. ≤1 KB, no PII keys.
  */

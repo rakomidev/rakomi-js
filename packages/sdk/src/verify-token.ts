@@ -111,8 +111,11 @@ export interface VerifyTokenCoreOptions {
 
 /**
  * Verify a Rakomi access token against the platform audience and the configured `issuer` (matched
- * exactly; there is no default). A DPoP-bound token (`cnf.jkt`) additionally needs `dpop` — the
- * request's proof, method and URL — or it is rejected with `token/invalid_dpop_proof`.
+ * exactly; there is no default). Only a JWT typed as an access token (`typ` `at+jwt` or
+ * `application/at+jwt`, RFC 9068 §4) is accepted: an ID token, logout token or SET signed by the same
+ * issuer is rejected with `token/malformed` before any claim is read. A DPoP-bound token (`cnf.jkt`)
+ * additionally needs `dpop` — the request's proof, method and URL — or it is rejected with
+ * `token/invalid_dpop_proof`.
  */
 export async function verifyToken<T extends TokenPayload = TokenPayload>(
   token: string,
@@ -127,6 +130,7 @@ export async function verifyToken<T extends TokenPayload = TokenPayload>(
     audience: AUDIENCE,
     clockTolerance,
     sdkEnvironment,
+    requireAccessTokenTyp: true,
     dpop,
   });
 }

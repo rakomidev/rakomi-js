@@ -90,6 +90,9 @@ export type {
  */
 export { asOpaqueUserHandle, PasskeyCeremonyError } from '@rakomi/sdk-core';
 
+/** Thrown by `signIn({ mode: 'redirect' })` for an option that cannot be sent, such as a negative `maxAge`. */
+export { InvalidAuthorizationParameterError } from '@rakomi/sdk-core';
+
 export { CustomerPortal, PricingTable, SubscriptionManager } from './components/billing/index.js';
 export { Feature } from './components/Feature.js';
 export { Protect } from './components/protect.js';
