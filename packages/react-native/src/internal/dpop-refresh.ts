@@ -35,7 +35,7 @@ export interface DpopRefreshError {
 export type DpopRefreshResult =
   | { ok: true; tokens: OAuthTokenResponse; attachedProof: boolean }
   /** `unusableAnswerRefreshToken`: the refresh token of a 2xx the SDK cannot use (see `refreshAccessToken`). */
-  | { ok: false; error: DpopRefreshError; unusableAnswerRefreshToken?: string };
+  | { ok: false; error: DpopRefreshError; unusableAnswerRefreshToken?: string; unusableAnswerAccessToken?: string };
 
 export interface RefreshWithDpopInput {
   http: HttpClient;
@@ -148,16 +148,27 @@ async function refreshWithDpopOnce(input: RefreshWithDpopInput): Promise<DpopRef
 
 /** Map a `refreshAccessToken` failure into the three-class taxonomy. */
 function mapFailure(
-  result: { ok: false; error: AuthError; dpopNonce?: string; dpopProofRejected?: boolean; unusableAnswerRefreshToken?: string },
+  result: {
+    ok: false;
+    error: AuthError;
+    dpopNonce?: string;
+    dpopProofRejected?: boolean;
+    unusableAnswerRefreshToken?: string;
+    unusableAnswerAccessToken?: string;
+  },
   attachedProof: boolean,
-): { ok: false; error: DpopRefreshError; unusableAnswerRefreshToken?: string } {
+): { ok: false; error: DpopRefreshError; unusableAnswerRefreshToken?: string; unusableAnswerAccessToken?: string } {
   const message = 'message' in result.error ? result.error.message : 'refresh failed';
   if (attachedProof && (result.dpopProofRejected || result.dpopNonce !== undefined)) {
     return err('invalid_dpop_proof', message, result.error);
   }
   if (result.error.code === 'REFRESH_FAILED' && (result.error.reason === 'revoked' || result.error.reason === 'expired')) {
     const failure = err('invalid_refresh_token', message, result.error);
-    return result.unusableAnswerRefreshToken !== undefined ? { ...failure, unusableAnswerRefreshToken: result.unusableAnswerRefreshToken } : failure;
+    return {
+      ...failure,
+      ...(result.unusableAnswerRefreshToken !== undefined ? { unusableAnswerRefreshToken: result.unusableAnswerRefreshToken } : {}),
+      ...(result.unusableAnswerAccessToken !== undefined ? { unusableAnswerAccessToken: result.unusableAnswerAccessToken } : {}),
+    };
   }
   return err('network', message, result.error);
 }

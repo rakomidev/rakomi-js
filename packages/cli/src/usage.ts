@@ -20,6 +20,8 @@ export function helpText(): string {
     '    --oidc-token-file <p>  read the OIDC token from a file instead of the CI platform\'s own env',
     '    --tenant-id <uuid>     the tenant to authenticate against (or set RAKOMI_PLATFORM_TENANT_ID); required with --ci: the tenant whose trust policy to use',
     '    --tenant-admin         sign in to administer the tenants you own (short-lived, key-bound tokens; browser only)',
+    '    --client <client-id>   sign in with this OAuth client (or set RAKOMI_CLIENT_ID)',
+    '    --issuer <url>         the issuer of that client when it is not the API URL\'s own, e.g. a tenant\'s (or set RAKOMI_ISSUER)',
     '  logout                   clear the local session',
     '  whoami                   show the signed-in account, home tenant, and active tenant (after login --ci: tenant, environment, trust policy)',
     '  use <tenant-id-or-slug>  remember a tenant locally (whoami/future commands); a UUID is stored as-is, a slug is server-verified',

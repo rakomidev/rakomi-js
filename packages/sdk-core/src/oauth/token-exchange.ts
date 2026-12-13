@@ -53,6 +53,8 @@ export type TokenExchangeResult =
        * revocation) once the session is cleared. Unset when the body could not be read at all.
        */
       unusableAnswerRefreshToken?: string;
+      /** The access token such an answer carried, when it carried one: ended too. */
+      unusableAnswerAccessToken?: string;
     };
 
 export async function exchangeAuthCode(input: ExchangeAuthCodeInput): Promise<TokenExchangeResult> {
@@ -88,14 +90,26 @@ export async function exchangeAuthCode(input: ExchangeAuthCodeInput): Promise<To
   }
 
   try {
-    const tokens = (await response.json()) as OAuthTokenResponse;
-    if (typeof tokens.access_token !== 'string' || typeof tokens.expires_in !== 'number') {
-      return { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message: 'malformed token response' } };
+    const tokens = (await response.json()) as OAuthTokenResponse | null;
+    if (typeof tokens?.access_token !== 'string' || typeof tokens.expires_in !== 'number') {
+      return { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message: 'malformed token response' }, ...unusableAnswer(tokens) };
     }
     return { ok: true, tokens };
   } catch {
     return { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message: 'token response not JSON' } };
   }
+}
+
+/**
+ * The tokens a 2xx answer the SDK cannot use still carries (any non-empty string, whatever its
+ * length: a token too long to be used is still one the server issued), so the caller can end them.
+ */
+function unusableAnswer(body: unknown): { unusableAnswerRefreshToken?: string; unusableAnswerAccessToken?: string } {
+  const carried = typeof body === 'object' && body !== null ? (body as { refresh_token?: unknown; access_token?: unknown }) : {};
+  return {
+    ...(typeof carried.refresh_token === 'string' && carried.refresh_token !== '' ? { unusableAnswerRefreshToken: carried.refresh_token } : {}),
+    ...(typeof carried.access_token === 'string' && carried.access_token !== '' ? { unusableAnswerAccessToken: carried.access_token } : {}),
+  };
 }
 
 /**
@@ -198,11 +212,10 @@ export async function refreshAccessToken(input: {
   try {
     const tokens = (await response.json()) as OAuthTokenResponse | null;
     if (typeof tokens?.access_token !== 'string' || typeof tokens.expires_in !== 'number') {
-      const rotated: unknown = typeof tokens === 'object' && tokens !== null ? (tokens as { refresh_token?: unknown }).refresh_token : undefined;
       return {
         ok: false,
         error: unreadableRefreshResponseError(response.status, 'malformed token response'),
-        ...(typeof rotated === 'string' && rotated !== '' ? { unusableAnswerRefreshToken: rotated } : {}),
+        ...unusableAnswer(tokens),
       };
     }
     return { ok: true, tokens };

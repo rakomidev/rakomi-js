@@ -56,7 +56,7 @@ export { EventLog } from './event-log.js';
 export type { Locale, TranslationFn, TranslationKey, Translations } from './i18n.js';
 export { createTranslator, selectPluralForm } from './i18n.js';
 export type { JwksCache, JwksCacheOptions, JwksDocument } from './jwks-cache.js';
-export { createJwksCache } from './jwks-cache.js';
+export { createJwksCache, JwksUnavailableError } from './jwks-cache.js';
 export { decodeJwtPayload, decodeSession, decodeUser } from './jwt-decode.js';
 export type { OrgClaims, OrgMembershipClaim } from './org-claims.js';
 export { extractOrgClaims } from './org-claims.js';
@@ -192,6 +192,7 @@ export {
 } from './oauth/issuer-jwks.js';
 export type { VerifyTotpInput, VerifyTotpResult } from './oauth/mfa.js';
 export { MfaStepUpRequiredError, MfaStepUpUnavailableError, verifyTotp } from './oauth/mfa.js';
+export { generateNonce, idTokenNonceMatches } from './oauth/nonce.js';
 export type { PkceChallenge } from './oauth/pkce.js';
 export { base64url, generatePkce } from './oauth/pkce.js';
 export { assertRedirectUriShape, InvalidRedirectUriError, redirectUriShapeError } from './oauth/redirect-uri.js';

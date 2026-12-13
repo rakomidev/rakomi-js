@@ -20,7 +20,9 @@ import {
   decodeJwtPayload,
   discoveryOriginFor,
   exchangeAuthCode,
+  generateNonce,
   generatePkce,
+  idTokenNonceMatches,
   InvalidAuthorizationParameterError,
   issuerDiscoveryUrls,
   issueState,
@@ -54,6 +56,13 @@ export interface StartSocialSignInInput {
    */
   expectedIssuer: string;
   provider: string;
+  /**
+   * With `openid`, the sign-in sends an OpenID Connect `nonce` (32 random bytes) and the ID token of
+   * the code exchange must carry it back (OIDC Core §3.1.3.7); otherwise the outcome is
+   * `SIGN_IN_FAILED` (`id_token_missing`, `id_token_nonce_mismatch`, or `id_token_verify_failed`
+   * when its `iss`, `aud` or `azp` does not name this issuer and client) and the issued refresh and
+   * access tokens are revoked.
+   */
   scope?: string;
   /**
    * Authentication Context Class References to request (`acr_values`), e.g. `['aal2']` to ask
@@ -71,7 +80,8 @@ export interface StartSocialSignInInput {
    * plus one minute, and not more than one minute in the future; otherwise the outcome is
    * `SIGN_IN_FAILED` (`id_token_auth_time_missing`, `id_token_auth_time_too_old`,
    * `id_token_auth_time_future`, `id_token_missing`, or `id_token_verify_failed` when its `iss`,
-   * `aud` or `azp` does not name this issuer and client) and the issued refresh token is revoked.
+   * `aud` or `azp` does not name this issuer and client) and the issued refresh and access tokens
+   * are revoked.
    * This check guards the app's own state only: your server checks `auth_time` and `acr` on the
    * token it verifies.
    */
@@ -98,10 +108,10 @@ export type SocialSignInOutcome =
       ok: false;
       error: AuthError;
       /**
-       * Set when the sign-in was refused after tokens were issued and the issued refresh token could
-       * not be revoked: `INVALID_CONFIG` (`revocation_endpoint_missing`, `revocation_endpoint_insecure`,
+       * Set when the sign-in was refused after tokens were issued and an issued token could not be
+       * revoked: `INVALID_CONFIG` (`revocation_endpoint_missing`, `revocation_endpoint_insecure`,
        * `discovery_untrusted`) or
-       * `NETWORK_ERROR` (`discovery_unavailable`, `revocation_unavailable`). The token then stays
+       * `NETWORK_ERROR` (`discovery_unavailable`, `revocation_unavailable`). That token then stays
        * valid until it expires.
        */
       revocationError?: AuthError;
@@ -157,13 +167,14 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
   }
 
   const pkce = await generatePkce(adapter.crypto);
+  const nonce = scopeHasOpenid(input.scope) ? await generateNonce(adapter.crypto) : undefined;
 
   const state = await issueState(adapter.crypto, adapter.storage);
 
   const pkceRecord = JSON.stringify({ codeVerifier: pkce.codeVerifier });
   await adapter.storage.setItem(PKCE_STORAGE_KEY, pkceRecord, { keychainAccessible: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY' });
 
-  const authUrl = buildAuthorizationUrl(authorizationUrlInput(input, state.state, pkce.codeChallenge));
+  const authUrl = buildAuthorizationUrl(authorizationUrlInput(input, state.state, pkce.codeChallenge, nonce));
 
   const issuerMetadata = readIssuerMetadata(http, input.expectedIssuer, input.tokenEndpoint);
 
@@ -187,7 +198,7 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
 
   const url = result.url;
   const parsed = parseCallback(url, input.redirectUri, input.expectedIssuer, (await issuerMetadata).issRequired);
-  if (!parsed.ok) {
+  if (parsed.ok === false) {
     await adapter.storage.removeItem(PKCE_STORAGE_KEY).catch(() => undefined);
     return { ok: false, error: parsed.error };
   }
@@ -203,6 +214,10 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
         description: `State validation failed (${stateCheck.reason})`,
       },
     };
+  }
+  if (parsed.ok === 'provider_error') {
+    await adapter.storage.removeItem(PKCE_STORAGE_KEY).catch(() => undefined);
+    return { ok: false, error: parsed.error };
   }
 
   const pkceRecovered = await adapter.storage.getItem(PKCE_STORAGE_KEY);
@@ -243,13 +258,21 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
     clientId: input.clientId,
     ...(dpopProof !== undefined ? { dpopProof } : {}),
   });
-  if (!exchange.ok) return exchange;
+  if (!exchange.ok) {
+    const carried = 'unusableAnswerRefreshToken' in exchange || 'unusableAnswerAccessToken' in exchange;
+    if (!carried) return exchange;
+    const revocation = (await issuerMetadata).revocation;
+    const refreshError = await revokeToken(http, revocation, exchange.unusableAnswerRefreshToken, 'refresh_token', input.clientId);
+    const accessError = await revokeToken(http, revocation, exchange.unusableAnswerAccessToken, 'access_token', input.clientId);
+    const revocationError = refreshError ?? accessError;
+    return revocationError === undefined ? { ok: false, error: exchange.error } : { ok: false, error: exchange.error, revocationError };
+  }
 
   if (input.dpopSession) {
     await input.dpopSession.observeTokenType(exchange.tokens.token_type, dpopProof !== undefined);
   }
 
-  if (input.maxAge != null) {
+  if (nonce !== undefined || input.maxAge != null) {
     const idToken = typeof exchange.tokens.id_token === 'string' && exchange.tokens.id_token !== '' ? exchange.tokens.id_token : undefined;
     const payload = idToken === undefined ? undefined : decodeJwtPayload(idToken);
     const failure =
@@ -257,10 +280,14 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
         ? 'missing'
         : payload == null || !idTokenNamesThisClient(payload, input.expectedIssuer, input.clientId)
           ? 'verify_failed'
-          : authTimeMaxAgeFailure(payload['auth_time'], input.maxAge, Math.floor(Date.now() / 1000), AUTH_TIME_CLOCK_TOLERANCE_SECONDS);
+          : nonce !== undefined && !idTokenNonceMatches(payload['nonce'], nonce)
+            ? 'nonce_mismatch'
+            : input.maxAge == null
+              ? undefined
+              : authTimeMaxAgeFailure(payload['auth_time'], input.maxAge, Math.floor(Date.now() / 1000), AUTH_TIME_CLOCK_TOLERANCE_SECONDS);
     if (failure !== undefined) {
       const error: AuthError = { code: 'SIGN_IN_FAILED', message: `id_token_${failure}` };
-      const revocationError = await revokeRefreshToken(http, (await issuerMetadata).revocation, exchange.tokens.refresh_token, input.clientId);
+      const revocationError = await revokeIssuedToken(http, (await issuerMetadata).revocation, exchange.tokens, input.clientId);
       return revocationError === undefined ? { ok: false, error } : { ok: false, error, revocationError };
     }
   }
@@ -304,8 +331,19 @@ interface IssuerMetadata {
 const DISCOVERY_UNAVAILABLE: AuthError = { code: 'NETWORK_ERROR', message: 'discovery_unavailable' };
 const DISCOVERY_UNTRUSTED: AuthError = { code: 'INVALID_CONFIG', message: 'discovery_untrusted' };
 
-function authorizationUrlInput(input: StartSocialSignInInput, state: string, codeChallenge: string): BuildAuthorizationUrlInput {
+/** Whether `scope` asks for an ID token (`openid`). */
+function scopeHasOpenid(scope: string | undefined): boolean {
+  return (scope ?? '').split(/\s+/).includes('openid');
+}
+
+function authorizationUrlInput(
+  input: StartSocialSignInInput,
+  state: string,
+  codeChallenge: string,
+  nonce?: string,
+): BuildAuthorizationUrlInput {
   return {
+    ...(nonce !== undefined ? { nonce } : {}),
     authorizationEndpoint: input.authorizationEndpoint,
     clientId: input.clientId,
     redirectUri: input.redirectUri,
@@ -372,23 +410,38 @@ async function readIssuerMetadata(http: HttpClient, expectedIssuer: string, toke
 }
 
 /**
- * RFC 7009 revocation of a refresh token the sign-in will not hand out: left alone it would stay
- * valid until it expires. Returns why it could not be revoked (no usable revocation endpoint, no
- * 2xx answer), or `undefined` when it was revoked or none was issued. Never rejects.
+ * RFC 7009 revocation of the tokens a refused sign-in will not hand out: left alone they would stay
+ * valid until they expire. The refresh token (ending it ends the session) and the access token, each
+ * with its `token_type_hint`. Returns why one could not be revoked (no usable revocation endpoint, no
+ * 2xx answer; the refresh token's reason first), or `undefined` when every issued token was revoked.
+ * Never rejects.
  */
-async function revokeRefreshToken(
+async function revokeIssuedToken(
   http: HttpClient,
   revocation: IssuerMetadata['revocation'],
-  refreshToken: string | undefined,
+  tokens: { refresh_token?: string; access_token?: string },
   clientId: string,
 ): Promise<AuthError | undefined> {
-  if (refreshToken === undefined || refreshToken === '') return undefined;
+  const refreshError = await revokeToken(http, revocation, tokens.refresh_token, 'refresh_token', clientId);
+  const accessError = await revokeToken(http, revocation, tokens.access_token, 'access_token', clientId);
+  return refreshError ?? accessError;
+}
+
+/** RFC 7009 revocation of one token; why it could not be revoked, or `undefined` (also when there is none). Never rejects. */
+async function revokeToken(
+  http: HttpClient,
+  revocation: IssuerMetadata['revocation'],
+  token: string | undefined,
+  hint: 'refresh_token' | 'access_token',
+  clientId: string,
+): Promise<AuthError | undefined> {
+  if (typeof token !== 'string' || token === '') return undefined;
   if ('error' in revocation) return revocation.error;
   try {
     const response = await http.fetch(revocation.endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ token: refreshToken, token_type_hint: 'refresh_token', client_id: clientId }).toString(),
+      body: new URLSearchParams({ token, token_type_hint: hint, client_id: clientId }).toString(),
     });
     return response.ok ? undefined : { code: 'NETWORK_ERROR', message: 'revocation_unavailable' };
   } catch {
@@ -411,7 +464,8 @@ function discoveryUrlsFor(issuer: string, tokenEndpoint: string): string[] {
  */
 function parseCallback(callbackUrl: string, expectedRedirectUri: string, expectedIssuer: string, issRequired: boolean):
   | { ok: true; code: string; state: string }
-  | { ok: false; error: AuthError } {
+  | { ok: false; error: AuthError }
+  | { ok: 'provider_error'; error: AuthError; state: string } {
   if (!redirectMatches(callbackUrl, expectedRedirectUri)) {
     return {
       ok: false,
@@ -444,14 +498,17 @@ function parseCallback(callbackUrl: string, expectedRedirectUri: string, expecte
     };
   }
   const error = params.get('error');
+  const state = params.get('state');
   if (error) {
-    return {
-      ok: false,
-      error: parseOAuthCallbackError(error, params.get('error_description') ?? undefined),
-    };
+    if (!state) {
+      return {
+        ok: false,
+        error: { code: 'OAUTH_CALLBACK_ERROR', oauthError: 'oauth_missing_params', description: 'Callback URL missing state' },
+      };
+    }
+    return { ok: 'provider_error', error: parseOAuthCallbackError(error, params.get('error_description') ?? undefined), state };
   }
   const code = params.get('code');
-  const state = params.get('state');
   if (!code || !state) {
     return {
       ok: false,

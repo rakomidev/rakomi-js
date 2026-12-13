@@ -1,4 +1,7 @@
 /**
+ * The `max_age` and the `nonce` a redirect sign-in sent, remembered across the redirect
+ * (sessionStorage) and bound to that sign-in's `state`.
+ *
  * The `max_age` a redirect sign-in asked for, remembered across the redirect (sessionStorage) and
  * bound to that sign-in's `state`: a value left by an interrupted sign-in never applies to a later
  * one, which carries another `state`.
@@ -28,4 +31,28 @@ export function pendingMaxAgeFor(raw: string | null, state: string): number | un
   if (typeof entryState !== 'string') return 'invalid';
   if (entryState !== state) return undefined;
   return typeof maxAge === 'number' && Number.isSafeInteger(maxAge) && maxAge >= 0 ? maxAge : 'invalid';
+}
+
+/** The stored form of the `nonce` the sign-in whose `state` is `state` sent. */
+export function pendingNonceEntry(state: string, nonce: string): string {
+  return JSON.stringify({ state, nonce });
+}
+
+/**
+ * The `nonce` the sign-in with `state` sent, or `'invalid'` when none can be read for it: no entry,
+ * an entry that is not JSON or names another sign-in's `state`, or an empty value. Every redirect
+ * sign-in stores one, so the caller refuses an `'invalid'` sign-in.
+ */
+export function pendingNonceFor(raw: string | null, state: string): string | 'invalid' {
+  if (raw === null) return 'invalid';
+  let entry: unknown;
+  try {
+    entry = JSON.parse(raw);
+  } catch {
+    return 'invalid';
+  }
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return 'invalid';
+  const { state: entryState, nonce } = entry as { state?: unknown; nonce?: unknown };
+  if (entryState !== state || typeof nonce !== 'string' || nonce.length === 0) return 'invalid';
+  return nonce;
 }

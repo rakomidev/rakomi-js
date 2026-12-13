@@ -145,6 +145,27 @@ export async function refreshSession(
   });
 }
 
+/**
+ * Where this session's refresh and revocation go: a browser sign-in's to the endpoints its verified
+ * metadata named (none stored: nowhere, the user signs in again; no revocation endpoint: no
+ * revocation), a device-grant or `--ci` session's to the API URL. A session that does not say how it
+ * was signed in (an earlier version's) goes nowhere.
+ */
+export function sessionEndpoints(session: StoredSession): { readonly token: string; readonly revocation?: string } | undefined {
+  switch (session.sign_in) {
+    case 'browser':
+      if (session.token_endpoint === undefined) return undefined;
+      return session.revocation_endpoint === undefined
+        ? { token: session.token_endpoint }
+        : { token: session.token_endpoint, revocation: session.revocation_endpoint };
+    case 'device':
+    case 'ci':
+      return { token: `${session.api_base_url}/oauth/token`, revocation: `${session.api_base_url}/oauth/revoke` };
+    default:
+      return undefined;
+  }
+}
+
 async function refreshUnlocked(
   deps: RefreshDeps,
   session: StoredSession,
@@ -153,6 +174,8 @@ async function refreshUnlocked(
   now: () => number,
 ): Promise<{ readonly accessToken: string } | undefined> {
   if (!session.refresh_token) return undefined;
+  const endpoints = sessionEndpoints(session);
+  if (endpoints === undefined) return undefined;
   if (session.refresh_presented_at !== undefined) return undefined;
 
   const marked: StoredSession = { ...session, refresh_presented_at: now() };
@@ -169,7 +192,8 @@ async function refreshUnlocked(
       { fetchImpl: deps.fetchImpl, timeoutMs: deps.timeoutMs },
       {
         method: 'POST',
-        url: `${session.api_base_url}/oauth/token`,
+        url: endpoints.token,
+        noRedirects: true,
         form: {
           grant_type: 'refresh_token',
           refresh_token: session.refresh_token,
@@ -207,7 +231,9 @@ async function refreshUnlocked(
     typeof token.expires_in !== 'number' ||
     !Number.isFinite(token.expires_in)
   ) {
-    await revokeUnusedRefreshToken(deps, session, (token as { refresh_token?: unknown }).refresh_token);
+    const carried = token as { refresh_token?: unknown; access_token?: unknown };
+    await revokeUnusedToken(deps, session, carried.refresh_token, 'refresh_token');
+    await revokeUnusedToken(deps, session, carried.access_token, 'access_token');
     return undefined;
   }
 
@@ -224,19 +250,27 @@ async function refreshUnlocked(
 }
 
 /**
- * RFC 7009 revocation of a refresh token the server issued in an answer this module cannot use. Best effort: any
- * failure is ignored (the session is already marked and never refreshed again). A token that is not a non-empty
- * string sends nothing.
+ * RFC 7009 revocation of a token the server issued in an answer this module cannot use. Best effort: any failure is
+ * ignored (the session is already marked and never refreshed again). A token that is not a non-empty string sends
+ * nothing.
  */
-async function revokeUnusedRefreshToken(deps: RefreshDeps, session: StoredSession, refreshToken: unknown): Promise<void> {
-  if (typeof refreshToken !== 'string' || refreshToken.length === 0) return;
+async function revokeUnusedToken(
+  deps: RefreshDeps,
+  session: StoredSession,
+  token: unknown,
+  tokenTypeHint: 'refresh_token' | 'access_token',
+): Promise<void> {
+  if (typeof token !== 'string' || token.length === 0) return;
+  const revocation = sessionEndpoints(session)?.revocation;
+  if (revocation === undefined) return;
   try {
     await request(
       { fetchImpl: deps.fetchImpl, timeoutMs: deps.timeoutMs },
       {
         method: 'POST',
-        url: `${session.api_base_url}/oauth/revoke`,
-        form: { token: refreshToken, token_type_hint: 'refresh_token', client_id: session.client_id },
+        url: revocation,
+        noRedirects: true,
+        form: { token, token_type_hint: tokenTypeHint, client_id: session.client_id },
       },
     );
   } catch {

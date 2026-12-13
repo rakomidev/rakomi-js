@@ -22,6 +22,11 @@ export interface AuthorizeUrlOptions extends AuthenticationRequestOptions {
    * behavior unchanged.
    */
   authorizationEndpoint?: string;
+  /**
+   * OpenID Connect `nonce` (OIDC Core §3.1.2.1). The ID token must carry it back; `RakomiProvider`'s
+   * `signIn()` generates, sends and checks one on every redirect sign-in.
+   */
+  nonce?: string;
 }
 
 /**
@@ -36,7 +41,8 @@ export interface AuthorizeUrlOptions extends AuthenticationRequestOptions {
  *
  * Throws `InvalidRedirectUriError` when `redirectUri` does not have a shape an OAuth client can
  * register (https; http only on a loopback host; no fragment, no wildcard), and
- * `InvalidAuthorizationParameterError` when `maxAge` is not a non-negative integer.
+ * `InvalidAuthorizationParameterError` when `maxAge` is not a non-negative integer, or when `nonce`
+ * is empty or sent without the `openid` scope.
  */
 export function buildAuthorizeUrl(options: AuthorizeUrlOptions): string {
   const baseUrl = options.baseUrl ?? 'https://api.rakomi.com';
@@ -55,5 +61,6 @@ export function buildAuthorizeUrl(options: AuthorizeUrlOptions): string {
     acrValues: options.acrValues,
     prompt: options.prompt,
     maxAge: options.maxAge,
+    ...(options.nonce !== undefined ? { nonce: options.nonce } : {}),
   });
 }

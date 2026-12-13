@@ -88,6 +88,8 @@ export interface CliEnv {
   readonly RAKOMI_API_URL?: string;
   readonly RAKOMI_ACCOUNTS_URL?: string;
   readonly RAKOMI_CLIENT_ID?: string;
+  /** The issuer of `RAKOMI_CLIENT_ID` when it is not the API URL's own (`rakomi login --issuer`). */
+  readonly RAKOMI_ISSUER?: string;
   readonly RAKOMI_CONFIG_DIR?: string;
   /**
    * Story rakomi-cli-login-identity-first-platform-tenant (mechanism) + rakomi-platform-tenant-

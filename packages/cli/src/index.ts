@@ -8,7 +8,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { systemBrowserOpener } from './browser.js';
+import { type BrowserOpener, systemBrowserOpener } from './browser.js';
 import type { CiOidcEnv } from './ci-oidc-token.js';
 import { runConnect } from './commands/connect.js';
 import { runLogin, runLoginCi } from './commands/login.js';
@@ -21,7 +21,7 @@ import { runWhoami } from './commands/whoami.js';
 import { apiBaseUrl, type CliEnv, DEFAULT_MCP_URL, TENANT_ADMIN_CLIENT_ID } from './env.js';
 import { CliError, EXIT, type ExitCode, UsageError } from './errors.js';
 import type { FetchLike, RefreshedCredentials } from './http.js';
-import { startLoopbackListener } from './loopback-server.js';
+import { type LoopbackListener, startLoopbackListener } from './loopback-server.js';
 import { createFileRefreshLock, type RefreshLock } from './refresh-lock.js';
 import { configDir, type KeyStore, type ResolvedStores, resolveStores, type SessionStore } from './session.js';
 import { FileTenantConfigStore, type TenantConfigStore } from './tenant-config.js';
@@ -51,6 +51,9 @@ export interface RunDeps {
   readonly readTextFile?: (path: string) => string;
   /** The single-flight refresh lock; defaults to a lock file in the CLI config directory. */
   readonly refreshLock?: RefreshLock;
+  /** `login`'s browser and loopback listener; default the system browser and a 127.0.0.1 listener. */
+  readonly openBrowser?: BrowserOpener;
+  readonly startLoopback?: () => Promise<LoopbackListener>;
 }
 
 const GLOBAL_OPTIONS = {
@@ -62,6 +65,7 @@ const GLOBAL_OPTIONS = {
   'no-keychain': { type: 'boolean' },
   'oidc-token-file': { type: 'string' },
   client: { type: 'string' },
+  issuer: { type: 'string' },
   undo: { type: 'boolean' },
   write: { type: 'boolean' },
   owner: { type: 'string' },
@@ -157,19 +161,24 @@ async function dispatch(args: readonly string[], deps: RunDeps): Promise<ExitCod
         });
         return EXIT.OK;
       }
+      if (values['tenant-admin'] === true && typeof values.client === 'string') {
+        throw new UsageError('rakomi login: --tenant-admin signs in with the tenant-administration client; it cannot be combined with --client.');
+      }
       await runLogin({
         ...httpDeps,
         env: deps.env,
         session: deps.session,
         keys: deps.keys,
         noBrowser: values['no-browser'] === true || ci,
-        openBrowser: systemBrowserOpener(),
-        startLoopback: startLoopbackListener,
+        openBrowser: deps.openBrowser ?? systemBrowserOpener(),
+        startLoopback: deps.startLoopback ?? startLoopbackListener,
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         stdout: deps.stdout,
         now: () => Date.now(),
         explicitTenantId: typeof values['tenant-id'] === 'string' ? values['tenant-id'] : undefined,
+        ...(typeof values.issuer === 'string' ? { explicitIssuer: values.issuer } : {}),
         ...(values['tenant-admin'] === true ? { clientIdOverride: TENANT_ADMIN_CLIENT_ID } : {}),
+        ...(typeof values.client === 'string' ? { clientIdOverride: values.client } : {}),
       });
       return EXIT.OK;
     }

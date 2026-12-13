@@ -40,6 +40,20 @@ export interface StoredSession {
    * server may already have rotated out: it is never sent again, and the user signs in again instead.
    */
   readonly refresh_presented_at?: number;
+  /**
+   * How the session was signed in: `browser` (authorization code, its endpoints from verified RFC 8414
+   * metadata below), `device` (device grant) or `ci` (`--ci` workload identity), both at the API URL.
+   * A session without it (written by an earlier version) is not refreshed: the user signs in again.
+   */
+  readonly sign_in?: 'browser' | 'device' | 'ci';
+  /**
+   * A browser sign-in's authorization server, from the RFC 8414 metadata it was verified against:
+   * its issuer, and the token and revocation endpoints refreshes and revocations go to. Absent for a
+   * device-grant or `--ci` session, which use the API URL's `/oauth/token`.
+   */
+  readonly issuer?: string;
+  readonly token_endpoint?: string;
+  readonly revocation_endpoint?: string;
 }
 
 /** Injectable session store — the real implementation is `FileSessionStore` or `KeychainSessionStore`; tests use an in-memory fake. */
@@ -175,7 +189,11 @@ function isStoredSession(value: unknown): value is StoredSession {
     typeof v.api_base_url === 'string' &&
     typeof v.client_id === 'string' &&
     (v.home_tenant_id === undefined || typeof v.home_tenant_id === 'string') &&
-    (v.refresh_presented_at === undefined || typeof v.refresh_presented_at === 'number')
+    (v.refresh_presented_at === undefined || typeof v.refresh_presented_at === 'number') &&
+    (v.sign_in === undefined || v.sign_in === 'browser' || v.sign_in === 'device' || v.sign_in === 'ci') &&
+    (v.issuer === undefined || typeof v.issuer === 'string') &&
+    (v.token_endpoint === undefined || typeof v.token_endpoint === 'string') &&
+    (v.revocation_endpoint === undefined || typeof v.revocation_endpoint === 'string')
   );
 }
 

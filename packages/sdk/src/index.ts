@@ -166,6 +166,7 @@ export {
 export {
   buildAuthorizeUrl,
   exchangeCode,
+  generateNonce,
   generatePKCE,
   generateState,
   refreshAgentToken,
@@ -227,6 +228,7 @@ export type {
   DpopJtiHook,
   DpopProofRejectionReason,
   DpopVerifyOptions,
+  IdTokenPayload,
   LogoutTokenPayload,
   MiddlewareDpopOptions,
   MiddlewareOptions,
@@ -248,6 +250,7 @@ export type {
   SdkError,
   SdkErrorDetails,
   TokenPayload,
+  VerifyIdTokenOptions,
   VerifyLogoutTokenOptions,
   VerifyRakomiTokenAudienceOptions,
   VerifyRakomiTokenBaseOptions,
@@ -259,6 +262,7 @@ export type {
   WebhookHeaders,
   WebhookVerifyData,
 } from './types.js';
+export { verifyIdToken } from './verify-id-token.js';
 export { verifyLogoutToken } from './verify-logout-token.js';
 export { verifyPublisherWebhook } from './verify-publisher-webhook.js';
 export { verifyWebhook } from './verify-webhook.js';
