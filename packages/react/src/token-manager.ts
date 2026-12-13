@@ -96,8 +96,8 @@ type Subscriber = () => void;
  * Handles short-lived tokens (e.g., 90s) without always burning 60s of TTL.
  */
 /** The tokens of an unusable refresh answer to end: only the refresh token it rotated to. */
-function unusableAnswerTokens(refreshToken: string): OAuthTokenResponse {
-  return { access_token: '', token_type: '', expires_in: 0, refresh_token: refreshToken };
+function unusableAnswerTokens(refreshToken: string | undefined, accessToken: string | undefined): OAuthTokenResponse {
+  return { access_token: accessToken ?? '', token_type: '', expires_in: 0, ...(refreshToken !== undefined ? { refresh_token: refreshToken } : {}) };
 }
 
 function refreshBuffer(expiresIn: number): number {
@@ -141,7 +141,10 @@ export class TokenManager {
    * Ends, on the server, tokens the server issued that this manager will not keep (set by the
    * provider), and says how that went.
    */
-  onDiscardedTokens: ((tokens: OAuthTokenResponse, kind: SessionKind | null) => Promise<ServerSignOutOutcome>) | null = null;
+  /** `unusableAnswer`: the tokens of a 2xx the SDK cannot use, every one of which is ended (the access token too). */
+  onDiscardedTokens:
+    | ((tokens: OAuthTokenResponse, kind: SessionKind | null, unusableAnswer?: boolean) => Promise<ServerSignOutOutcome>)
+    | null = null;
 
   private accessToken: string | null = null;
   private expiresAt: number | null = null;
@@ -509,6 +512,11 @@ export class TokenManager {
    * Surface sign_in_failed / code exchange error to auth.error in the signed-out snapshot.
    * Called by context.tsx when signIn() fails so consumers can read auth.error.
    */
+  /** Moves whenever the session is replaced or ended (sign-in stored, sign-out, clear). */
+  get sessionGeneration(): number {
+    return this.sessionEpoch;
+  }
+
   setSignedOutWithError(error: AuthError): void {
     this.cachedSnapshot = this.makeSignedOutSnapshot(error);
     this.notifySubscribers();
@@ -846,7 +854,7 @@ export class TokenManager {
         if (this.isAuthError(result.error)) {
           await this.clear();
           if (this.endsUnusableAnswer(result, kind)) {
-            void this.onDiscardedTokens?.(unusableAnswerTokens(result.unusableAnswerRefreshToken), kind).catch(() => undefined);
+            void this.onDiscardedTokens?.(unusableAnswerTokens(result.unusableAnswerRefreshToken, result.unusableAnswerAccessToken), kind, true).catch(() => undefined);
           }
           return false;
         }
@@ -898,9 +906,9 @@ export class TokenManager {
             serverError: { code: 'NETWORK_ERROR', message: 'sign_out_network_failure' },
           }))
         : null;
-    } else if (this.endsUnusableAnswer(result, kind)) {
+    } else if (this.endsUnusableAnswer(result, kind) && !result.ok) {
       outcome = this.onDiscardedTokens
-        ? await this.onDiscardedTokens(unusableAnswerTokens(result.unusableAnswerRefreshToken), kind).catch((): ServerSignOutOutcome => ({
+        ? await this.onDiscardedTokens(unusableAnswerTokens(result.unusableAnswerRefreshToken, result.unusableAnswerAccessToken), kind, true).catch((): ServerSignOutOutcome => ({
             serverSession: 'not_confirmed',
             serverError: { code: 'NETWORK_ERROR', message: 'sign_out_network_failure' },
           }))
@@ -912,15 +920,18 @@ export class TokenManager {
   }
 
   /**
-   * A 2xx refresh answer the SDK cannot use (no access token) that still carries the refresh token the
-   * server rotated to: a client session revokes it (RFC 7009). A first-party session cannot be ended
-   * without the access token the answer lacks, and a body with no readable token sends nothing.
+   * A 2xx refresh answer the SDK cannot use (no usable access token, token type or expires_in) that
+   * still carries tokens: a client session revokes each (the refresh token it rotated to, its access
+   * token; RFC 7009); a first-party session is logged out with the access token (it cannot be ended
+   * without one); a body with no readable token sends nothing.
    */
   private endsUnusableAnswer(
     result: Awaited<ReturnType<typeof doRefreshToken>>,
     kind: SessionKind | null,
-  ): result is Extract<Awaited<ReturnType<typeof doRefreshToken>>, { ok: false }> & { unusableAnswerRefreshToken: string } {
-    return !result.ok && result.unusableAnswerRefreshToken !== undefined && kind === 'client';
+  ): boolean {
+    if (result.ok) return false;
+    if (kind === 'client' || kind === null) return result.unusableAnswerRefreshToken !== undefined || result.unusableAnswerAccessToken !== undefined;
+    return result.unusableAnswerAccessToken !== undefined;
   }
 
   /**

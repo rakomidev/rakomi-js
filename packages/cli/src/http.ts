@@ -67,6 +67,9 @@ export interface HttpRequest {
   /** When present, this request is DPoP-signed — see `DpopRequestOptions`. Absent ⇒ this request is
    * strictly unaffected by this story (byte-identical to before it shipped). */
   readonly dpop?: DpopRequestOptions;
+  /** A redirect fails the request instead of being followed (`redirect: 'error'`): an authorization
+   * server's metadata and its token endpoint are only ever read or sent where they were named. */
+  readonly noRedirects?: boolean;
 }
 
 export interface HttpResult<T> {
@@ -228,7 +231,13 @@ async function performOnce<T>(deps: HttpDeps, req: HttpRequest, dpopNonce?: stri
 
     let res: Response;
     try {
-      res = await deps.fetchImpl(req.url, { method: req.method, headers, body, signal: controller.signal });
+      res = await deps.fetchImpl(req.url, {
+        method: req.method,
+        headers,
+        body,
+        signal: controller.signal,
+        ...(req.noRedirects === true ? { redirect: 'error' as const } : {}),
+      });
     } catch {
       if (controller.signal.aborted) {
         throw new CliError('Request timed out talking to the Rakomi API.', EXIT.FAIL);

@@ -43,6 +43,7 @@ import {
   type IssuerJwksUriResolver,
   type JwksCache,
   type JwksDocument,
+  JwksUnavailableError,
   type KeyValueStore,
   type MachineAction,
   type OAuthTokenResponse,
@@ -119,6 +120,26 @@ export type VerifyAccessTokenResult = { ok: true; payload: Record<string, unknow
 
 /** The cached key set is older than the ceiling and could not be fetched again. */
 class KeysExpiredError extends Error {}
+
+/** The key set (or the discovery document naming it) could not be fetched: no answer, or a non-2xx one. */
+class KeysUnavailableError extends Error {}
+
+/**
+ * A `verifyAccessToken` reason that says the signing keys could not be had (offline), not that the
+ * token was refused: nothing the server issued is ended for it.
+ */
+function isKeysUnavailable(reason: string): boolean {
+  return reason === 'keys_expired' || reason === 'keys_unavailable';
+}
+
+/** `fetch` for the key set and its discovery document: a transport failure is `KeysUnavailableError`. */
+async function fetchSigningKeyDocument(http: HttpClient, url: string): Promise<Response> {
+  try {
+    return await http.fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
+  } catch {
+    throw new KeysUnavailableError('keys_unavailable');
+  }
+}
 
 /** Upper bound on a server-supplied `Retry-After` honoured during sign-out. */
 const SIGN_OUT_MAX_RETRY_AFTER_MS = 5000;
@@ -331,10 +352,10 @@ export class TokenRuntime {
     this.firstPartyRefreshEndpoint = apiBase === undefined ? undefined : `${apiBase}/v1/auth/refresh`;
     this.jwksUriResolver = createIssuerJwksUriResolver({
       fetchDiscoveryDocument: async (url) => {
-        const response = await this.http.fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
+        const response = await fetchSigningKeyDocument(this.http, url);
         if (response.status === 404) return null;
         if (!response.ok) {
-          throw new Error(`discovery fetch failed: HTTP ${response.status}`);
+          throw new KeysUnavailableError(`discovery fetch failed: HTTP ${response.status}`);
         }
         return response.json();
       },
@@ -428,7 +449,9 @@ export class TokenRuntime {
       return false;
     }
 
-    if (!(await this.verifyAccessToken(response.access_token)).ok) {
+    const accessVerdict = await this.verifyAccessToken(response.access_token);
+    if (!accessVerdict.ok) {
+      if (isKeysUnavailable(accessVerdict.reason)) return this.holdForUnavailableKeys(response, source, epoch, kind);
       return this.rejectIssuedTokens(response, source, epoch, 'access_token_verify_failed', kind);
     }
 
@@ -442,7 +465,9 @@ export class TokenRuntime {
     const idToken = source === 'sign_in' && typeof response.id_token === 'string' && response.id_token !== ''
       ? response.id_token
       : null;
-    if (idToken !== null && !(await this.verifyIdToken(idToken, user.id))) {
+    const idTokenVerdict = idToken === null ? 'verified' : await this.verifyIdToken(idToken, user.id);
+    if (idTokenVerdict === 'keys_unavailable') return this.holdForUnavailableKeys(response, source, epoch, kind);
+    if (idTokenVerdict !== 'verified') {
       return this.rejectIssuedTokens(response, source, epoch, 'id_token_verify_failed', kind);
     }
     const idTokenSlot = idToken ?? (options.browserSignIn === true ? BROWSER_SIGN_IN_WITHOUT_ID_TOKEN : null);
@@ -789,6 +814,7 @@ export class TokenRuntime {
       return { ok: true, payload: result.payload as Record<string, unknown> };
     } catch (err) {
       if (err instanceof KeysExpiredError) return { ok: false, reason: 'keys_expired' };
+      if (err instanceof KeysUnavailableError || err instanceof JwksUnavailableError) return { ok: false, reason: 'keys_unavailable' };
       return { ok: false, reason: err instanceof Error ? err.message : 'verify failed' };
     }
   }
@@ -855,8 +881,8 @@ export class TokenRuntime {
    * than one party (and whenever present), `sub` = the user. `nonce` is not checked: the SDK sends
    * none (PKCE binds the code to this sign-in, and the ID token comes straight from the token endpoint).
    */
-  private async verifyIdToken(idToken: string, userId: string): Promise<boolean> {
-    if (this.expectedIssuer === '') return false;
+  private async verifyIdToken(idToken: string, userId: string): Promise<'verified' | 'refused' | 'keys_unavailable'> {
+    if (this.expectedIssuer === '') return 'refused';
     try {
       const cache = await this.issuerKeys();
       const result = await cache.withKeyRotationRetry((keySet) =>
@@ -869,11 +895,13 @@ export class TokenRuntime {
         }),
       );
       const { aud, azp, sub } = result.payload;
-      if (Array.isArray(aud) && aud.length > 1 && azp === undefined) return false;
-      if (azp !== undefined && azp !== this.clientId) return false;
-      return sub === userId;
-    } catch {
-      return false;
+      if (Array.isArray(aud) && aud.length > 1 && azp === undefined) return 'refused';
+      if (azp !== undefined && azp !== this.clientId) return 'refused';
+      return sub === userId ? 'verified' : 'refused';
+    } catch (err) {
+      return err instanceof KeysExpiredError || err instanceof KeysUnavailableError || err instanceof JwksUnavailableError
+        ? 'keys_unavailable'
+        : 'refused';
     }
   }
 
@@ -929,7 +957,7 @@ export class TokenRuntime {
     return loggedOut ?? revoked ?? { serverSession: 'none' };
   }
 
-  private async revokeOnce(refreshToken: string): Promise<Response> {
+  private async revokeOnce(token: string, tokenTypeHint: 'refresh_token' | 'access_token' = 'refresh_token'): Promise<Response> {
     let endpoint = this.explicitRevocationEndpoint;
     if (endpoint === undefined) {
       let metadata: IssuerMetadata;
@@ -947,7 +975,7 @@ export class TokenRuntime {
     return this.http.fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
-      body: new URLSearchParams({ token: refreshToken, token_type_hint: 'refresh_token', client_id: this.clientId }),
+      body: new URLSearchParams({ token, token_type_hint: tokenTypeHint, client_id: this.clientId }),
     });
   }
 
@@ -1067,7 +1095,10 @@ export class TokenRuntime {
     const accessToken = response.access_token || null;
     let outcome: ServerSignOutOutcome;
     if (kind === 'client' && refreshToken === null) {
-      outcome = { serverSession: 'ended' };
+      outcome =
+        accessToken === null
+          ? { serverSession: 'ended' }
+          : await this.withSignOutRetry(() => this.revokeOnce(accessToken, 'access_token'));
     } else {
       outcome = await this.endServerSession({ kind, refreshToken, accessToken });
     }
@@ -1095,6 +1126,52 @@ export class TokenRuntime {
       await this.clearIfCurrent(epoch, { code: 'REFRESH_FAILED', reason: 'revoked', message });
     }
     await this.endIssuedTokens(response, kind, source === 'sign_in' ? undefined : epoch);
+    return false;
+  }
+
+  /**
+   * The signing keys could not be fetched (offline, or a key set past its age that cannot be fetched
+   * again): a network failure, not a refusal of the answer, so nothing it issued is ended. A sign-in
+   * fails (`NETWORK_ERROR`, `signing_keys_unavailable`). A refresh or restore keeps the session: the refresh token the
+   * answer rotated to replaces the consumed one in storage (presenting that one again would be a
+   * reuse), the unverified access token is not used, and the refresh is retried as a network
+   * failure. A rotated token that cannot be stored leaves no usable session: refused as before.
+   */
+  private async holdForUnavailableKeys(
+    response: OAuthTokenResponse,
+    source: 'sign_in' | 'refresh' | 'restore',
+    epoch: number,
+    kind: SessionKind | null,
+  ): Promise<false> {
+    if (source === 'sign_in') {
+      this.lastSignInError = { code: 'NETWORK_ERROR', message: 'signing_keys_unavailable' };
+      this.dispatch({ type: 'SIGN_IN_FAILED', error: this.lastSignInError });
+      return false;
+    }
+    const rotated = response.refresh_token || null;
+    if (rotated !== null) {
+      let stored: boolean;
+      try {
+        stored = await this.withRefreshSlot(async (key) => {
+          if (epoch !== this.sessionEpoch) return false;
+          await this.storage.setItem(key, REFRESH_TOKEN_PREFIX + rotated, {
+            keychainAccessible: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY',
+            requireAuthentication: this.biometricEnabled,
+            authenticationPrompt: this.biometricEnabled ? this.biometricPrompt : undefined,
+          });
+          if (epoch === this.sessionEpoch) this.heldRefreshToken = rotated;
+          return true;
+        });
+      } catch {
+        return this.rejectIssuedTokens(response, source, epoch, 'Refresh token could not be stored', kind);
+      }
+      if (!stored) {
+        await this.endIssuedTokens(response, kind, epoch);
+        return false;
+      }
+    }
+    this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'signing_keys_unavailable' } });
+    this.scheduleRetry({ code: 'REFRESH_FAILED', reason: 'network', message: 'signing_keys_unavailable' }, source === 'restore', epoch);
     return false;
   }
 
@@ -1182,12 +1259,9 @@ export class TokenRuntime {
       ttlMs: this.jwksTtlMs,
       now: this.now,
       fetchJwks: async () => {
-        const response = await this.http.fetch(await this.currentJwksUri(), {
-          method: 'GET',
-          headers: { Accept: 'application/json' },
-        });
+        const response = await fetchSigningKeyDocument(this.http, await this.currentJwksUri());
         if (!response.ok) {
-          throw new Error(`JWKS fetch failed: HTTP ${response.status}`);
+          throw new KeysUnavailableError(`JWKS fetch failed: HTTP ${response.status}`);
         }
         return (await response.json()) as JwksDocument;
       },
@@ -1293,7 +1367,7 @@ export class TokenRuntime {
       if (!dResult.ok) {
         const endedMeanwhile = epoch !== this.sessionEpoch;
         const handled = await this.handleDpopRefreshFailure(dResult.error, opts.duringRestore ?? false, epoch);
-        await this.endUnusableAnswer(dResult.unusableAnswerRefreshToken, kind, epoch, endedMeanwhile);
+        await this.endUnusableAnswer(dResult.unusableAnswerRefreshToken, dResult.unusableAnswerAccessToken, kind, epoch, endedMeanwhile);
         return handled;
       }
       return this.completeRefresh(dResult.tokens, opts.duringRestore ?? false, epoch, kind);
@@ -1327,7 +1401,13 @@ export class TokenRuntime {
       if (this.isAuthError(result.error)) {
         const endedMeanwhile = epoch !== this.sessionEpoch;
         await this.clearIfCurrent(epoch, result.error);
-        await this.endUnusableAnswer('unusableAnswerRefreshToken' in result ? result.unusableAnswerRefreshToken : undefined, kind, epoch, endedMeanwhile);
+        await this.endUnusableAnswer(
+          'unusableAnswerRefreshToken' in result ? result.unusableAnswerRefreshToken : undefined,
+          'unusableAnswerAccessToken' in result ? result.unusableAnswerAccessToken : undefined,
+          kind,
+          epoch,
+          endedMeanwhile,
+        );
         return false;
       }
       return this.scheduleRetry(result.error, opts.duringRestore ?? false, epoch);
@@ -1387,12 +1467,23 @@ export class TokenRuntime {
    */
   private async endUnusableAnswer(
     rotated: string | undefined,
+    access: string | undefined,
     kind: SessionKind | null,
     epoch: number,
     endedMeanwhile: boolean,
   ): Promise<void> {
-    if (rotated === undefined || kind !== 'client') return;
-    const end = this.endIssuedTokens({ access_token: '', token_type: '', expires_in: 0, refresh_token: rotated }, kind, endedMeanwhile ? epoch : undefined);
+    if (rotated === undefined && access === undefined) return;
+    const end = (async () => {
+      if (kind !== 'client') {
+        if (kind === 'first_party' && access === undefined) return;
+        await this.endIssuedTokens({ access_token: access ?? '', token_type: '', expires_in: 0, ...(rotated !== undefined ? { refresh_token: rotated } : {}) }, kind, endedMeanwhile ? epoch : undefined);
+        return;
+      }
+      if (rotated !== undefined) {
+        await this.endIssuedTokens({ access_token: '', token_type: '', expires_in: 0, refresh_token: rotated }, kind, endedMeanwhile ? epoch : undefined);
+      }
+      if (access !== undefined) await this.withSignOutRetry(() => this.revokeOnce(access, 'access_token'));
+    })();
     if (endedMeanwhile) await end;
     else void end.catch(() => undefined);
   }

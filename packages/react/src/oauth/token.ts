@@ -28,7 +28,14 @@ type TokenResult =
    * `unusableAnswerRefreshToken`: the refresh token of a 2xx the SDK cannot use (no access token),
    * handed back so the caller ends it; unset when the body could not be read at all.
    */
-  | { ok: false; error: import('../types.js').AuthError; outcomeUnknown?: true; unusableAnswerRefreshToken?: string };
+  | {
+      ok: false;
+      error: import('../types.js').AuthError;
+      outcomeUnknown?: true;
+      unusableAnswerRefreshToken?: string;
+      /** The access token of such an answer, when it carries one: ended too. */
+      unusableAnswerAccessToken?: string;
+    };
 
 /**
  * Exchange an authorization code for tokens.
@@ -126,8 +133,11 @@ async function tokenRequest(baseUrl: string, input: URLSearchParams | TokenHttpR
     context === 'exchange'
       ? { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message } }
       : { ok: false, error: networkError(message) };
-  const unreadable2xx = (status: number, message: string, rotated?: unknown): TokenResult => {
-    const handBack = typeof rotated === 'string' && rotated !== '' ? { unusableAnswerRefreshToken: rotated } : {};
+  const unreadable2xx = (status: number, message: string, rotated?: unknown, access?: unknown): TokenResult => {
+    const handBack = {
+      ...(typeof rotated === 'string' && rotated !== '' ? { unusableAnswerRefreshToken: rotated } : {}),
+      ...(typeof access === 'string' && access !== '' ? { unusableAnswerAccessToken: access } : {}),
+    };
     return context === 'exchange'
       ? { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message }, ...handBack }
       : { ok: false, error: unreadableRefreshResponseError(status, message), ...handBack };
@@ -172,7 +182,7 @@ async function tokenRequest(baseUrl: string, input: URLSearchParams | TokenHttpR
     typeof r['expires_in'] !== 'number' ||
     typeof r['token_type'] !== 'string'
   ) {
-    return unreadable2xx(response.status, 'Invalid token response shape from token endpoint', r['refresh_token']);
+    return unreadable2xx(response.status, 'Invalid token response shape from token endpoint', r['refresh_token'], r['access_token']);
   }
 
   const data: OAuthTokenResponse = {

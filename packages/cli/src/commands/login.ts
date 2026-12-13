@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+import { type AuthorizationServer, callbackIssRefusal, discoverAuthorizationServer } from '../authorization-response-iss.js';
 import type { BrowserOpener } from '../browser.js';
 import { type CiOidcEnv, resolveCiOidcToken } from '../ci-oidc-token.js';
 import { generateEphemeralDpopKey } from '../dpop.js';
 import {
-  accountsBaseUrl,
   apiBaseUrl,
   CI_FEDERATION_SESSION_CLIENT_ID,
   clientId as resolveClientId,
@@ -141,6 +141,12 @@ export interface LoginDeps extends HttpDeps {
   readonly explicitTenantId?: string;
   /** `rakomi login --tenant-admin` — sign in with the tenant-administration client instead of the configured one. */
   readonly clientIdOverride?: string;
+  /**
+   * `rakomi login --issuer <url>` (else `RAKOMI_ISSUER`) — the issuer of the client signed in with
+   * (`--client` of a tenant): its RFC 8414 metadata names the endpoints and the `iss` the callback
+   * must carry. Unset: the API URL's own metadata.
+   */
+  readonly explicitIssuer?: string;
 }
 
 export async function runLogin(deps: LoginDeps): Promise<void> {
@@ -182,8 +188,14 @@ export async function runLogin(deps: LoginDeps): Promise<void> {
     }
   }
 
-  const token = deps.noBrowser
-    ? await runDeviceGrantLogin(deps, apiUrl, cid)
+  if (deps.noBrowser && resolveIssuer(deps) !== undefined) {
+    throw new CliError(
+      'rakomi login --no-browser signs in at the API URL\'s own issuer; --issuer / RAKOMI_ISSUER applies to the browser sign-in only. Omit one of them.',
+      EXIT.FAIL,
+    );
+  }
+  const { tokens: token, server } = deps.noBrowser
+    ? { tokens: await runDeviceGrantLogin(deps, apiUrl, cid), server: undefined }
     : await runLoopbackLogin(deps, apiUrl, cid, installKey, tenantId, tenantAdmin ? TENANT_ADMIN_LOGIN_SCOPE : LOGIN_SCOPE);
 
   const session: StoredSession = {
@@ -194,6 +206,14 @@ export async function runLogin(deps: LoginDeps): Promise<void> {
     api_base_url: apiUrl,
     client_id: cid,
     ...(tenantId ? { home_tenant_id: tenantId } : {}),
+    sign_in: server !== undefined ? 'browser' : 'device',
+    ...(server !== undefined
+      ? {
+          issuer: server.issuer,
+          token_endpoint: server.tokenEndpoint,
+          ...(server.revocationEndpoint !== undefined ? { revocation_endpoint: server.revocationEndpoint } : {}),
+        }
+      : {}),
   };
   if (token.token_type !== 'Bearer' && token.token_type !== 'DPoP') {
     deps.stdout.write(`(debug) unexpected token_type "${token.token_type}" from the server — treating this session as Bearer.\n`);
@@ -223,12 +243,16 @@ async function runLoopbackLogin(
   installKey: StoredInstallKey | undefined,
   tenantId: string | undefined,
   scope: string,
-): Promise<{ access_token: string; refresh_token?: string; token_type: string; expires_in: number }> {
+): Promise<{
+  tokens: { access_token: string; refresh_token?: string; token_type: string; expires_in: number };
+  server: AuthorizationServer;
+}> {
+  const server = await discoverAuthorizationServer(deps, apiUrl, resolveIssuer(deps));
   const listener = await deps.startLoopback();
   try {
     const pkce = generatePkcePair();
     const authorizeUrl = buildAuthorizeUrl({
-      accountsBaseUrl: accountsBaseUrl(deps.env),
+      authorizationEndpoint: server.authorizationEndpoint,
       clientId: cid,
       redirectUri: listener.redirectUri,
       pkce,
@@ -239,27 +263,58 @@ async function runLoopbackLogin(
     deps.stdout.write(`Opening your browser to sign in:\n  ${authorizeUrl}\n`);
     await deps.openBrowser(authorizeUrl);
 
-    const callback = await listener.waitForCallback(LOOPBACK_TIMEOUT_MS);
-    if (callback.error) {
-      throw new CliError(`Sign-in failed: ${callback.errorDescription ?? callback.error}`, EXIT.FAIL);
+    const callback = await listener.waitForCallback(LOOPBACK_TIMEOUT_MS, pkce.state);
+    const issRefusal = callbackIssRefusal(server, callback.iss);
+    if (issRefusal !== undefined) {
+      throw new CliError(`Sign-in callback refused (${issRefusal}).`, EXIT.FAIL);
     }
-    if (!callback.code || callback.state !== pkce.state) {
-      throw new CliError('Sign-in callback was missing the authorization code or had a mismatched state.', EXIT.FAIL);
+    if (callback.state !== pkce.state) {
+      throw new CliError('Sign-in callback refused: its state is missing or does not match this sign-in.', EXIT.FAIL);
     }
-    return exchangeAuthorizationCode(deps, {
-      apiBaseUrl: apiUrl,
+    if (callback.error !== undefined) {
+      const detail = callback.errorDescription === undefined ? '' : `: ${errorText(callback.errorDescription)}`;
+      throw new CliError(`Sign-in failed: ${errorText(callback.error)}${detail}`, EXIT.FAIL);
+    }
+    if (!callback.code) {
+      throw new CliError('Sign-in callback was missing the authorization code.', EXIT.FAIL);
+    }
+    const tokens = await exchangeAuthorizationCode(deps, {
+      tokenEndpoint: server.tokenEndpoint,
       clientId: cid,
       redirectUri: listener.redirectUri,
       code: callback.code,
       codeVerifier: pkce.codeVerifier,
+      ...(scope.split(/\s+/).includes('openid') ? { nonce: pkce.nonce } : {}),
+      ...(server.revocationEndpoint !== undefined ? { revocationEndpoint: server.revocationEndpoint } : {}),
       clientAssertion: installKey?.confirmedBound
-        ? signClientAssertion(installKey, { clientId: cid, audience: `${apiUrl}/oauth/token` })
+        ? signClientAssertion(installKey, { clientId: cid, audience: server.tokenEndpoint })
         : undefined,
       dpopKey: installKey,
     });
+    listener.respond({ ok: true });
+    return { tokens, server };
+  } catch (err) {
+    listener.respond({ ok: false, message: err instanceof CliError ? err.message : 'The sign-in could not be completed.' });
+    throw err;
   } finally {
     listener.close();
   }
+}
+
+/** The issuer named for this sign-in (`--issuer`, else `RAKOMI_ISSUER`), or `undefined` for the API URL's own. */
+function resolveIssuer(deps: LoginDeps): string | undefined {
+  const issuer = deps.explicitIssuer ?? deps.env.RAKOMI_ISSUER;
+  return issuer === undefined || issuer === '' ? undefined : issuer;
+}
+
+/**
+ * An `error` / `error_description` of the callback as printable text: RFC 6749 §4.1.2.1 allows only
+ * %x20-21 / %x23-5B / %x5D-7E there; anything else (a control character, an escape sequence) is
+ * shown as `?`, and the text is cut at 300 characters.
+ */
+function errorText(value: string): string {
+  const printable = value.replace(/[^\x20-\x21\x23-\x5B\x5D-\x7E]/g, '?');
+  return printable.length > 300 ? `${printable.slice(0, 300)}…` : printable;
 }
 
 async function runDeviceGrantLogin(
@@ -352,6 +407,7 @@ export async function runLoginCi(deps: LoginCiDeps): Promise<void> {
     expires_at: deps.now() + token.expires_in * 1000,
     api_base_url: apiUrl,
     client_id: CI_FEDERATION_SESSION_CLIENT_ID,
+    sign_in: 'ci',
   };
   deps.session.write(session);
   deps.stdout.write('Logged in to Rakomi (CI workload identity).\n');

@@ -64,6 +64,19 @@ export interface JwksCacheOptions {
  */
 export const UNKNOWN_KID_REFRESH_COOLDOWN_MS = 30_000;
 
+/**
+ * A token names a key the cached set does not hold, and the set could not be fetched again (offline, an
+ * outage): the keys are unavailable, which says nothing about the token. `cause` is the fetch failure.
+ * A caller treats it as a network failure, never as a refusal (a key rotated during an outage would
+ * otherwise end the session).
+ */
+export class JwksUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super('jwks_unavailable', { cause });
+    this.name = 'JwksUnavailableError';
+  }
+}
+
 /** jose's "no key in the set matches the token's protected header" error. */
 function isNoMatchingKey(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'ERR_JWKS_NO_MATCHING_KEY';
@@ -81,8 +94,9 @@ export interface JwksCache {
   /**
    * Run `verify` with the current key set. If it fails only because no cached key matches the token
    * (`ERR_JWKS_NO_MATCHING_KEY`, typically a key rotated since the last fetch), refresh once and retry,
-   * unless a refresh was already attempted within the unknown-`kid` cooldown. Any other error, a
-   * failed refresh, or a second "no matching key" is returned to the caller as-is.
+   * unless a refresh was already attempted within the unknown-`kid` cooldown. A refresh that fails
+   * throws {@link JwksUnavailableError} (the keys are unavailable, not the token refused); any other
+   * error, or a second "no matching key", is returned to the caller as-is.
    */
   withKeyRotationRetry<T>(verify: (keySet: ReturnType<typeof createLocalJWKSet>) => Promise<T>): Promise<T>;
 }
@@ -94,6 +108,7 @@ export function createJwksCache(options: JwksCacheOptions): JwksCache {
   let cached: { document: JwksDocument; fetchedAt: number; resolver: ReturnType<typeof createLocalJWKSet> } | null = null;
   let inFlight: Promise<ReturnType<typeof createLocalJWKSet>> | null = null;
   let lastRefreshAttemptAt: number | null = null;
+  let lastRefreshFailure: { error: unknown } | null = null;
 
   if (options.initial) {
     cached = {
@@ -107,7 +122,14 @@ export function createJwksCache(options: JwksCacheOptions): JwksCache {
     if (inFlight) return inFlight;
     lastRefreshAttemptAt = now();
     inFlight = (async () => {
-      const document = await options.fetchJwks();
+      let document: JwksDocument;
+      try {
+        document = await options.fetchJwks();
+      } catch (error) {
+        lastRefreshFailure = { error };
+        throw error;
+      }
+      lastRefreshFailure = null;
       const fetchedAt = now();
       const resolver = createLocalJWKSet(signingKeys(document));
       cached = { document, fetchedAt, resolver };
@@ -137,12 +159,15 @@ export function createJwksCache(options: JwksCacheOptions): JwksCache {
         return await verify(keySet);
       } catch (err) {
         if (!isNoMatchingKey(err)) throw err;
-        if (lastRefreshAttemptAt !== null && now() - lastRefreshAttemptAt < UNKNOWN_KID_REFRESH_COOLDOWN_MS) throw err;
+        if (lastRefreshAttemptAt !== null && now() - lastRefreshAttemptAt < UNKNOWN_KID_REFRESH_COOLDOWN_MS) {
+          if (lastRefreshFailure !== null) throw new JwksUnavailableError(lastRefreshFailure.error);
+          throw err;
+        }
         let fresh: ReturnType<typeof createLocalJWKSet>;
         try {
           fresh = await refresh();
-        } catch {
-          throw err;
+        } catch (fetchError) {
+          throw new JwksUnavailableError(fetchError);
         }
         return verify(fresh);
       }

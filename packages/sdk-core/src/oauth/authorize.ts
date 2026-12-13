@@ -83,6 +83,12 @@ export interface BuildAuthorizationUrlInput extends AuthenticationRequestOptions
   scope?: string;
   /** Provider hint, e.g. `provider=google`. Server routes to the correct social provider. */
   provider?: string;
+  /**
+   * OpenID Connect `nonce` (OIDC Core §3.1.2.1), e.g. from {@link generateNonce}. The ID token must
+   * carry it back: check its `nonce` claim with {@link idTokenNonceMatches}. Needs the `openid` scope;
+   * an empty value throws {@link InvalidAuthorizationParameterError}.
+   */
+  nonce?: string;
   /** RFC 9396 Rich Authorization Requests (forward-compat). */
   authorizationDetails?: Record<string, unknown>;
   /**
@@ -129,8 +135,8 @@ export const RESERVED_AUTHORIZATION_PARAMETERS: readonly string[] = [
  * Builds the authorization request URL. The query of `authorizationEndpoint` is kept (RFC 6749
  * §3.1); a parameter of the same name is replaced. Throws `InvalidRedirectUriError` when
  * `redirectUri` does not have a shape an OAuth client can register (see `assertRedirectUriShape`),
- * and `InvalidAuthorizationParameterError` for an invalid `maxAge`, a `maxAge` without the
- * `openid` scope, an `extra` entry naming a
+ * and `InvalidAuthorizationParameterError` for an invalid `maxAge`, a `maxAge` or `nonce` without the
+ * `openid` scope, an empty `nonce`, an `extra` entry naming a
  * reserved parameter, or an `authorizationEndpoint` that is not an absolute URL or has a fragment
  * (RFC 6749 §3.1 forbids one).
  */
@@ -149,8 +155,15 @@ export function buildAuthorizationUrl(input: BuildAuthorizationUrlInput): string
   if (authentication.max_age !== undefined && !(input.scope ?? '').split(/\s+/).includes('openid')) {
     throw new InvalidAuthorizationParameterError('max_age', 'requires the openid scope (auth_time comes in the ID token)');
   }
+  if (input.nonce !== undefined) {
+    if (input.nonce.length === 0) throw new InvalidAuthorizationParameterError('nonce', 'must not be empty');
+    if (!(input.scope ?? '').split(/\s+/).includes('openid')) {
+      throw new InvalidAuthorizationParameterError('nonce', 'requires the openid scope (it comes back in the ID token)');
+    }
+  }
   const typed: Record<string, string> = {};
   if (input.scope) typed.scope = input.scope;
+  if (input.nonce !== undefined) typed.nonce = input.nonce;
   if (input.provider) typed.provider = input.provider;
   Object.assign(typed, authentication);
   if (input.authorizationDetails) typed.authorization_details = JSON.stringify(input.authorizationDetails);

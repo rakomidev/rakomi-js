@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-import { createServer, type Server } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 
 import { CliError, EXIT } from './errors.js';
 
 export interface LoopbackResult {
+  /** Every `iss` of the response (RFC 9207), in order; empty when it carries none. */
+  readonly iss: readonly string[];
   readonly code?: string;
   readonly state?: string;
   readonly error?: string;
@@ -14,8 +16,18 @@ export interface LoopbackResult {
 export interface LoopbackListener {
   /** `http://127.0.0.1:<port>/callback` — pass this as the OAuth `redirect_uri`. */
   readonly redirectUri: string;
-  /** Resolves with the callback's query params on the FIRST request, or rejects on timeout/server error. */
-  waitForCallback(timeoutMs: number): Promise<LoopbackResult>;
+  /**
+   * Resolves with the query params of the first callback whose `state` is `expectedState`, or
+   * rejects on timeout/server error. A callback with another or no `state` is answered with the
+   * failure page and does not use up the one callback this sign-in waits for.
+   */
+  waitForCallback(timeoutMs: number, expectedState: string): Promise<LoopbackResult>;
+  /**
+   * Answers the browser's callback request, which is held open until the sign-in is decided: the
+   * "Signed in" page only once it succeeded, else the failure. Later calls do nothing.
+   */
+  respond(outcome: { readonly ok: true } | { readonly ok: false; readonly message: string }): void;
+  /** Stops listening; a callback still unanswered gets the failure page. */
   close(): void;
 }
 
@@ -114,14 +126,24 @@ function escapeHtml(s: string): string {
 
 /**
  * Start the loopback listener. Binds port 0 (OS-assigned ephemeral port) on 127.0.0.1 ONLY.
- * `waitForCallback` resolves the FIRST `/callback` request it sees; any other path gets a plain
- * 404 and does NOT resolve the promise (so a stray browser prefetch / favicon request can't steal
- * the one-shot callback).
+ * `waitForCallback` resolves the first `/callback` request carrying this sign-in's `state`; any
+ * other path gets a plain 404, and a `/callback` with another or no `state` the failure page, and
+ * neither resolves the promise (so a stray request — a favicon probe, another local process
+ * guessing the port — can't use up the one-shot callback).
  */
 export async function startLoopbackListener(): Promise<LoopbackListener> {
   let resolveCallback: ((r: LoopbackResult) => void) | undefined;
   let rejectCallback: ((e: Error) => void) | undefined;
   let settled = false;
+  let expectedState: string | undefined;
+  let pending: ServerResponse | undefined;
+  const answer = (outcome: { readonly ok: true } | { readonly ok: false; readonly message: string }): void => {
+    const res = pending;
+    pending = undefined;
+    if (res === undefined) return;
+    res.writeHead(outcome.ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(outcome.ok ? SUCCESS_PAGE : ERROR_PAGE(outcome.message));
+  };
 
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -133,14 +155,21 @@ export async function startLoopbackListener(): Promise<LoopbackListener> {
     const state = url.searchParams.get('state') ?? undefined;
     const error = url.searchParams.get('error') ?? undefined;
     const errorDescription = url.searchParams.get('error_description') ?? undefined;
+    const iss = url.searchParams.getAll('iss');
 
-    res.writeHead(error ? 400 : 200, { 'content-type': 'text/html; charset=utf-8' });
-    res.end(error ? ERROR_PAGE(errorDescription ?? error) : SUCCESS_PAGE);
-
-    if (!settled) {
-      settled = true;
-      resolveCallback?.({ code, state, error, errorDescription });
+    if (settled) {
+      res.writeHead(409, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(ERROR_PAGE('This sign-in has already received its callback.'));
+      return;
     }
+    if (expectedState === undefined || state !== expectedState) {
+      res.writeHead(400, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(ERROR_PAGE('This is not the callback of the sign-in in progress.'));
+      return;
+    }
+    settled = true;
+    pending = res;
+    resolveCallback?.({ iss, code, state, error, errorDescription });
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -157,7 +186,8 @@ export async function startLoopbackListener(): Promise<LoopbackListener> {
 
   return {
     redirectUri,
-    waitForCallback(timeoutMs: number): Promise<LoopbackResult> {
+    waitForCallback(timeoutMs: number, state: string): Promise<LoopbackResult> {
+      expectedState = state;
       return new Promise<LoopbackResult>((resolve, reject) => {
         resolveCallback = resolve;
         rejectCallback = reject;
@@ -170,8 +200,10 @@ export async function startLoopbackListener(): Promise<LoopbackListener> {
         timer.unref?.();
       });
     },
+    respond: answer,
     close(): void {
       rejectCallback?.(new CliError('The local sign-in listener was closed before a callback arrived.', EXIT.FAIL));
+      answer({ ok: false, message: 'The sign-in did not complete.' });
       server.close();
     },
   };

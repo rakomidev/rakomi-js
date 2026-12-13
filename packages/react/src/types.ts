@@ -117,6 +117,12 @@ export interface SessionResource {
   isExpiringSoon: boolean;
 }
 
+/**
+ * Options of `signIn()`. Every redirect sign-in sends an OpenID Connect `nonce` (OIDC Core §3.1.2.1)
+ * and completes only when the verified ID token carries it back (§3.1.3.7); otherwise it fails with
+ * `SIGN_IN_FAILED` (`id_token_missing`, `id_token_nonce_mismatch`, or `nonce_invalid` when the nonce
+ * stored for the sign-in cannot be read back after the redirect).
+ */
 export interface SignInOptions {
   /**
  * - 'redirect': OAuth redirect flow with PKCE.

@@ -11,6 +11,8 @@ import {
   AUTH_INVALID_REFRESH_TOKEN,
   AUTH_REFRESH_OUTCOME_UNKNOWN,
   AUTH_REFRESH_SUPERSEDED_BY_ROTATION,
+  CONFIG_MISSING_ISSUER,
+  ID_TOKEN_MISSING,
   isTransientHttpStatus,
   OAUTH_INVALID_CLIENT,
   OAUTH_INVALID_GRANT,
@@ -23,6 +25,8 @@ import {
   parseRetryAfterSeconds,
   RakomiError,
 } from './errors.js';
+import { discoveryOriginFor } from './internal/issuer.js';
+import { resolveIssuerRevocationEndpoint } from './internal/issuer-jwks.js';
 import { redirectUriShapeError } from './internal/redirect-uri.js';
 import { isRefreshRetryOnceStatus, refreshWithOneImmediateRetry } from './internal/refresh-retry-once.js';
 import type {
@@ -36,8 +40,10 @@ import type {
   PkceChallenge,
   RotationTokenResponse,
   SdkError,
+  VerifyIdTokenOptions,
   VerifyResult,
 } from './types.js';
+import { verifyIdToken } from './verify-id-token.js';
 
 const DEFAULT_BASE_URL = 'https://api.rakomi.com';
 const DEFAULT_SCOPE = 'openid profile email';
@@ -143,7 +149,8 @@ export function generateState(): string {
  * Throws a `RakomiError` (`oauth/invalid_request`) when `redirectUri` does not have a shape an
  * OAuth client can register (https; http only on a loopback host; a reverse-DNS private-use
  * scheme; no fragment, no wildcard), when `authorizationEndpoint` has a fragment (RFC 6749 §3.1),
- * when `maxAge` is not a non-negative integer, and when `prompt` contains `none` together with
+ * when `maxAge` is not a non-negative integer, when `nonce` is empty or sent without the `openid`
+ * scope, when `resource` is not an absolute URI without a fragment, and when `prompt` contains `none` together with
  * another value or with `offlineAccess` (which adds `consent`): OpenID Connect Core §3.1.2.1
  * makes `none` with any other value an error.
  */
@@ -192,12 +199,56 @@ export function buildAuthorizeUrl(options: AuthorizeUrlOptions): string {
     }
     url.searchParams.set('max_age', String(options.maxAge));
   }
+  if (options.nonce !== undefined) {
+    if (typeof options.nonce !== 'string' || options.nonce.length === 0) {
+      throw new RakomiError(OAUTH_INVALID_REQUEST('nonce must be a non-empty string'));
+    }
+    if (!scope.split(/\s+/).includes('openid')) {
+      throw new RakomiError(OAUTH_INVALID_REQUEST('nonce needs the openid scope: it comes back in the ID token'));
+    }
+    url.searchParams.set('nonce', options.nonce);
+  }
+  if (options.resource !== undefined) {
+    if (!isAbsoluteUriWithoutFragment(options.resource)) {
+      throw new RakomiError(OAUTH_INVALID_REQUEST('resource must be an absolute URI without a fragment (RFC 8707 §2)'));
+    }
+    url.searchParams.set('resource', options.resource);
+  }
   return url.toString();
+}
+
+function isAbsoluteUriWithoutFragment(value: unknown): boolean {
+  if (typeof value !== 'string' || value.includes('#')) return false;
+  try {
+    new URL(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Generate an OpenID Connect `nonce` for {@link buildAuthorizeUrl}: 32 random bytes from
+ * node:crypto, base64url (43 characters). Store it with the sign-in, like `state`, and pass it to
+ * {@link exchangeCode}.
+ */
+export function generateNonce(): string {
+  return randomBytes(32).toString('base64url');
 }
 
 /**
  * Exchange an authorization code for tokens via POST /oauth/token.
  * Never throws — returns VerifyResult<OAuthTokenResponse>.
+ *
+ * With `nonce` (the one the authorization request sent) and `issuer`, the response must carry an ID
+ * token that passes {@link verifyIdToken}, `nonce` and `maxAge` included; otherwise the result is an
+ * error (`id_token/missing`, `id_token/nonce_mismatch`, `id_token/auth_time_refused` or a `token/*`
+ * code), returned once the refresh and access tokens the response carried were revoked at the
+ * issuer's `revocation_endpoint` (RFC 7009), or after 2 seconds at most (the revocations go on in
+ * the background; a runtime frozen once the call returns, such as a serverless function, may stop
+ * them, and those tokens then stay valid until they expire).
+ * Nothing is revoked when the discovery document advertises no `revocation_endpoint`, or one on
+ * another origin than the document itself.
  */
 export async function exchangeCode(
   options: OAuthExchangeOptions,
@@ -210,6 +261,7 @@ export async function exchangeCode(
       throw new RakomiError(OAUTH_MISSING_CLIENT_ID());
     }
     assertRedirectUri(options.redirectUri);
+    const idTokenCheck = idTokenCheckOf(options, clientId);
 
     const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
     const params: Record<string, string> = {
@@ -239,6 +291,16 @@ export async function exchangeCode(
 
     const outcome = await tokenRequest(baseUrl, body, dpopProof);
     endUnusableAnswer(baseUrl, outcome, clientId, clientSecret);
+    if (idTokenCheck !== undefined && outcome.result.ok) {
+      const refusal = await refuseIdToken(outcome.result.data.id_token, idTokenCheck);
+      if (refusal !== undefined) {
+        await settledWithin(
+          revokeRefusedSignIn(idTokenCheck.issuer, discoveryOriginFor(idTokenCheck.issuer, baseUrl), outcome.result.data, clientId, clientSecret),
+          REFUSED_SIGN_IN_REVOKE_WAIT_MS,
+        );
+        return { ok: false, error: refusal };
+      }
+    }
     if (session && outcome.result.ok) {
       await session.observeTokenType(outcome.result.data.token_type, dpopProof !== undefined);
     }
@@ -587,15 +649,104 @@ async function executeRefreshOnce(
 }
 
 /**
- * End, without waiting, the refresh token of a 2xx answer this SDK reports as an error (no usable
- * access token): the server issued or rotated to it, and the caller never sees it, so left alone it
- * would stay valid until it expires. RFC 7009 revocation with the client's own authentication (in
- * the body, as on the token endpoint). An answer whose body could not be read sends nothing.
+ * The ID token check of a code exchange that sent a `nonce`, validated before any request is made;
+ * `undefined` when no nonce was sent. Throws `RakomiError` for an unusable option.
  */
-function endUnusableAnswer(baseUrl: string, outcome: TokenRequestOutcome, clientId: string, clientSecret?: string): void {
-  const token = outcome.unusableAnswerRefreshToken;
-  if (token === undefined) return;
-  const params: Record<string, string> = { token, token_type_hint: 'refresh_token', client_id: clientId };
+function idTokenCheckOf(options: OAuthExchangeOptions, clientId: string): VerifyIdTokenOptions | undefined {
+  if (options.nonce === undefined) {
+    if (options.maxAge !== undefined) {
+      throw new RakomiError(OAUTH_INVALID_REQUEST('maxAge is checked against the ID token: pass the nonce as well'));
+    }
+    return undefined;
+  }
+  if (typeof options.nonce !== 'string' || options.nonce.length === 0) {
+    throw new RakomiError(OAUTH_INVALID_REQUEST('nonce must be a non-empty string'));
+  }
+  if (options.maxAge !== undefined && (!Number.isSafeInteger(options.maxAge) || options.maxAge < 0)) {
+    throw new RakomiError(OAUTH_INVALID_REQUEST('maxAge must be a non-negative integer number of seconds'));
+  }
+  if (options.issuer === undefined || options.issuer === '') throw new RakomiError(CONFIG_MISSING_ISSUER());
+  return {
+    issuer: options.issuer,
+    clientId,
+    nonce: options.nonce,
+    ...(options.maxAge !== undefined ? { maxAge: options.maxAge } : {}),
+    ...(options.jwksUrl !== undefined ? { jwksUrl: options.jwksUrl } : {}),
+  };
+}
+
+/** Why the token response's ID token is refused, or `undefined` when it passes `check`. */
+async function refuseIdToken(idToken: unknown, check: VerifyIdTokenOptions): Promise<SdkError | undefined> {
+  if (typeof idToken !== 'string' || idToken.length === 0) return ID_TOKEN_MISSING();
+  const verified = await verifyIdToken(idToken, check);
+  return verified.ok ? undefined : verified.error;
+}
+
+const REFUSED_SIGN_IN_REVOKE_TIMEOUT_MS = 5000;
+/** The longest a refused sign-in waits for its revocations before the refusal is returned (as the other SDKs). */
+const REFUSED_SIGN_IN_REVOKE_WAIT_MS = 2000;
+
+/** Resolves when `work` settles or after `ms`, whichever comes first; never rejects. */
+async function settledWithin(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+  try {
+    await Promise.race([work.then(() => undefined, () => undefined), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * RFC 7009 revocation of the tokens of a sign-in refused for its ID token, at the issuer's
+ * `revocation_endpoint` (RFC 8414 discovery, the document's `issuer` equal to `issuer`): the refresh
+ * token, then the access token, each with its `token_type_hint` and the client's own authentication.
+ * Never rejects. Nothing is revoked when the document cannot be read, names another issuer, names
+ * no revocation endpoint, one on another origin than the document, or a plain-http one (other than
+ * loopback): the tokens then stay valid until they expire.
+ */
+async function revokeRefusedSignIn(
+  issuer: string,
+  discoveryOrigin: string | undefined,
+  tokens: { refresh_token?: string; access_token?: string },
+  clientId: string,
+  clientSecret?: string,
+): Promise<void> {
+  let endpoint: string | undefined;
+  try {
+    endpoint = await resolveIssuerRevocationEndpoint(issuer, discoveryOrigin);
+  } catch {
+    return;
+  }
+  if (endpoint === undefined) return;
+  for (const [token, hint] of [
+    [tokens.refresh_token, 'refresh_token'],
+    [tokens.access_token, 'access_token'],
+  ] as const) {
+    if (typeof token !== 'string' || token.length === 0) continue;
+    const params: Record<string, string> = { token, token_type_hint: hint, client_id: clientId };
+    if (clientSecret) params.client_secret = clientSecret;
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        redirect: 'error',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(params),
+        signal: AbortSignal.timeout(REFUSED_SIGN_IN_REVOKE_TIMEOUT_MS),
+      });
+      await response.body?.cancel();
+    } catch {
+    }
+  }
+}
+
+/** Best-effort RFC 7009 revocation of a token the caller will never receive, with its type hint. */
+function revokeQuietly(baseUrl: string, token: string | undefined, hint: 'refresh_token' | 'access_token', clientId: string, clientSecret?: string): void {
+  if (typeof token !== 'string' || token.length === 0) return;
+  const params: Record<string, string> = { token, token_type_hint: hint, client_id: clientId };
   if (clientSecret) params.client_secret = clientSecret;
   void fetch(`${baseUrl}/oauth/revoke`, {
     method: 'POST',
@@ -605,6 +756,18 @@ function endUnusableAnswer(baseUrl: string, outcome: TokenRequestOutcome, client
   })
     .then((response) => response.body?.cancel())
     .catch(() => undefined);
+}
+
+/**
+ * End, without waiting, the tokens of a 2xx answer this SDK reports as an error (no usable access
+ * token, token_type or expires_in): the server issued or rotated to them, and the caller never sees
+ * them, so left alone they would stay valid until they expire. RFC 7009 revocation of each (the
+ * refresh token and the access token, each with its hint) with the client's own authentication (in
+ * the body, as on the token endpoint). An answer whose body could not be read sends nothing.
+ */
+function endUnusableAnswer(baseUrl: string, outcome: TokenRequestOutcome, clientId: string, clientSecret?: string): void {
+  revokeQuietly(baseUrl, outcome.unusableAnswerRefreshToken, 'refresh_token', clientId, clientSecret);
+  revokeQuietly(baseUrl, outcome.unusableAnswerAccessToken, 'access_token', clientId, clientSecret);
 }
 
 /**
@@ -670,6 +833,8 @@ interface TokenRequestOutcome {
    * the server issued or rotated to it, so it is ended (see {@link endUnusableAnswer}).
    */
   unusableAnswerRefreshToken?: string;
+  /** The access token of such an answer, when it carries one: ended too. */
+  unusableAnswerAccessToken?: string;
 }
 
 /**
@@ -799,8 +964,10 @@ async function tokenRequest(
   }
 
   const data = json as Record<string, unknown>;
-  const unusable =
-    typeof data.refresh_token === 'string' && data.refresh_token.length > 0 ? { unusableAnswerRefreshToken: data.refresh_token } : {};
+  const unusable = {
+    ...(typeof data.refresh_token === 'string' && data.refresh_token.length > 0 ? { unusableAnswerRefreshToken: data.refresh_token } : {}),
+    ...(typeof data.access_token === 'string' && data.access_token.length > 0 ? { unusableAnswerAccessToken: data.access_token } : {}),
+  };
   if (
     typeof data.access_token !== 'string' ||
     data.access_token.length === 0 ||

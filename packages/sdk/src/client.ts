@@ -34,6 +34,7 @@ import { createMiddleware } from './middleware.js';
 import {
   buildAuthorizeUrl as buildAuthorizeUrlImpl,
   exchangeCode as exchangeCodeImpl,
+  generateNonce as generateNonceImpl,
   generatePKCE as generatePKCEImpl,
   generateState as generateStateImpl,
   refreshAgentToken as refreshAgentTokenImpl,
@@ -247,6 +248,11 @@ export class RakomiClient {
     return generateStateImpl();
   }
 
+  /** An OpenID Connect `nonce` for {@link buildAuthorizeUrl}; pass the same one to {@link exchangeCode}. */
+  generateNonce(): string {
+    return generateNonceImpl();
+  }
+
   buildAuthorizeUrl(options: Omit<AuthorizeUrlOptions, 'clientId'> & { clientId?: string }): string {
     const clientId = options.clientId ?? this.clientId;
     if (!clientId) {
@@ -273,11 +279,13 @@ export class RakomiClient {
   async exchangeCode(
     options: Omit<OAuthExchangeOptions, 'clientId' | 'clientSecret'> & { clientId?: string; clientSecret?: string },
   ): Promise<VerifyResult<OAuthTokenResponse>> {
+    const issuer = options.issuer ?? this.issuer;
     return exchangeCodeImpl({
       ...options,
       clientId: options.clientId ?? this.clientId,
       clientSecret: options.clientSecret ?? this.clientSecret,
       baseUrl: options.baseUrl ?? this.baseUrl,
+      ...(issuer !== undefined ? { issuer } : {}),
     });
   }
 

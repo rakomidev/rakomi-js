@@ -81,6 +81,10 @@ export const ERROR_CODES = {
   LOGOUT_TOKEN_INVALID_EVENTS: 'logout_token/invalid_events',
   LOGOUT_TOKEN_NONCE_PRESENT: 'logout_token/nonce_present',
   LOGOUT_TOKEN_SESSION_MISMATCH: 'logout_token/session_mismatch',
+  ID_TOKEN_MISSING: 'id_token/missing',
+  ID_TOKEN_NONCE_MISMATCH: 'id_token/nonce_mismatch',
+  ID_TOKEN_AZP_MISMATCH: 'id_token/azp_mismatch',
+  ID_TOKEN_AUTH_TIME_REFUSED: 'id_token/auth_time_refused',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
@@ -495,7 +499,7 @@ export const CONFIG_INVALID_URL = (option: 'jwksUrl' | 'issuer') =>
  * would silently change the verification mode, and using it verbatim would
  * select a mode against an impossible value. Loud config error instead.
  */
-export const CONFIG_INVALID_OPTION = (option: 'audience' | 'requiredTenantId' | 'requiredClientId') =>
+export const CONFIG_INVALID_OPTION = (option: 'audience' | 'requiredTenantId' | 'requiredClientId' | 'clientId' | 'nonce') =>
   createError(
     'config/invalid_option',
     `${option} must be a non-empty string when provided`,
@@ -1087,3 +1091,31 @@ export class ReauthRequiredError extends Error {
     this.docs_url = `${DOCS_BASE}#auth-reauth_required`;
   }
 }
+
+export const ID_TOKEN_MISSING = () =>
+  createError(
+    'id_token/missing',
+    'The token response carried no ID token, although the authorization request sent a nonce',
+    'Request the openid scope in the authorization request; an ID token comes back only with it',
+  );
+
+export const ID_TOKEN_NONCE_MISMATCH = () =>
+  createError(
+    'id_token/nonce_mismatch',
+    'The ID token nonce claim does not equal the nonce this sign-in sent (OpenID Connect Core §3.1.3.7)',
+    'Refuse the sign-in. Pass the nonce stored with this sign-in, the one you put in its authorization request',
+  );
+
+export const ID_TOKEN_AZP_MISMATCH = () =>
+  createError(
+    'id_token/azp_mismatch',
+    'The ID token azp claim does not name this client (OpenID Connect Core §3.1.3.7)',
+    'Refuse the sign-in; the ID token was issued to another client',
+  );
+
+export const ID_TOKEN_AUTH_TIME_REFUSED = (reason: 'auth_time_missing' | 'auth_time_too_old' | 'auth_time_future') =>
+  createError(
+    'id_token/auth_time_refused',
+    `The ID token auth_time does not satisfy the requested max_age: ${reason}`,
+    'Send the user through sign-in again; with max_age, the sign-in must be recent enough',
+  );

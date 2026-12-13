@@ -92,7 +92,9 @@ token), sends a real invitation e-mail, and is refused under `--ci` — see
 | `--no-keychain` | store the session in a `0600` file instead of the OS keychain |
 | `--tenant-id <uuid>` | (`login`) the tenant to sign in against, if `RAKOMI_PLATFORM_TENANT_ID` isn't set for you |
 | `--tenant <tenant-id>` | override the active tenant for a single command (`whoami` today) |
-| `--client <name>` | one of the known MCP clients (`connect --help` prints the current list) — required when more than one applies |
+| `--client <name>` | (`connect`) one of the known MCP clients (`connect --help` prints the current list) — required when more than one applies |
+| `--client <client-id>` | (`login`) sign in with this OAuth client (or set `RAKOMI_CLIENT_ID`) |
+| `--issuer <url>` | (`login`) the issuer of that client when it is not the API URL's own, e.g. a tenant's (or set `RAKOMI_ISSUER`); its RFC 8414 metadata names the endpoints and the `iss` the sign-in must carry |
 | `--name <server-name>` | (`connect`) the config key to write the entry under (default `rakomi`) — one name per workspace on a machine; a client keeps one login per server name |
 | `--undo` | restore the config file `connect` last backed up (for the same `--name`) |
 | `--cimd-url <url>` | (`connect`) the connecting client's own CIMD document URL — confirms/re-checks the connection |

@@ -824,10 +824,23 @@ export interface AuthorizeUrlOptions {
    * `max_age` in seconds since the user last authenticated. Rakomi treats `0` like
    * `prompt=login`: a sign-in from the last 5 minutes is accepted, an older one is asked again.
    * Must be a non-negative integer; any other value throws `oauth/invalid_request`. This helper
-   * does not verify tokens: check `authTime` (and `acr`) on the token your server verifies.
-   * `null` is not sent.
+   * does not verify tokens: pass the same `maxAge` with the `nonce` to `exchangeCode`, which then
+   * checks the ID token's `auth_time`. `null` is not sent.
    */
   maxAge?: number | null;
+  /**
+   * OpenID Connect `nonce` (OIDC Core §3.1.2.1), e.g. from {@link generateNonce}: store it with the
+   * sign-in, like `state`, and pass it to `exchangeCode`, which then refuses an ID token that does not
+   * carry it back. Needs the `openid` scope; an empty value, or one without `openid`, throws
+   * `oauth/invalid_request`.
+   */
+  nonce?: string;
+  /**
+   * RFC 8707 resource indicator: the absolute URI of the API the access token is for. Without it the
+   * token is for the default audience. A value that is not an absolute URI, or that has a fragment,
+   * throws `oauth/invalid_request`.
+   */
+  resource?: string;
 }
 
 /** Token response from OAuth token endpoint. */
@@ -837,6 +850,11 @@ export interface OAuthTokenResponse {
   expires_in: number;
   refresh_token?: string;
   scope?: string;
+  /**
+   * The ID token, when the authorization request asked for the `openid` scope. `exchangeCode` with a
+   * `nonce` has verified it; otherwise verify it with {@link verifyIdToken} before you trust a claim.
+   */
+  id_token?: string;
 }
 
 /**
@@ -892,6 +910,56 @@ export interface OAuthExchangeOptions {
    * Omit for a Bearer session.
    */
   dpop?: DpopSession;
+  /**
+   * The `nonce` the authorization request sent. With it, the code exchange requires an ID token and
+   * verifies it ({@link verifyIdToken}: signature, `iss`, `aud`, `exp`, and its `nonce` equal to this
+   * one); a missing or failing ID token is an error, and the refresh and access tokens the response
+   * carried are revoked at the issuer's `revocation_endpoint` first (waiting 2 seconds at most).
+   * Needs `issuer`.
+   */
+  nonce?: string;
+  /** The `maxAge` the authorization request sent; with `nonce`, the ID token's `auth_time` must satisfy it. */
+  maxAge?: number;
+  /**
+   * The issuer the ID token must name, exactly (https). Required with `nonce`; `RakomiClient` fills it
+   * from its `issuer` config.
+   */
+  issuer?: string;
+  /** JWKS URL for the ID token signature. Default: the `jwks_uri` of the issuer's discovery document. */
+  jwksUrl?: string;
+}
+
+/** Options for {@link verifyIdToken}. */
+export interface VerifyIdTokenOptions {
+  /** Expected `iss`, matched exactly: the issuer of your environment. Required, https. */
+  issuer: string;
+  /** Your OAuth `client_id`: the ID token's `aud` must contain it, and `azp`, when present, equal it. */
+  clientId: string;
+  /** The `nonce` your authorization request sent; the ID token's `nonce` claim must equal it. */
+  nonce: string;
+  /** The `maxAge` your authorization request sent, if any; `auth_time` must then satisfy it. */
+  maxAge?: number;
+  /** JWKS URL. Default: the `jwks_uri` of the issuer's discovery document. Must be https. */
+  jwksUrl?: string;
+  /** Clock skew tolerance for `exp` and `iat`, in seconds. Default 30, clamped to [0, 120]. */
+  clockTolerance?: number;
+}
+
+/** The claims of an ID token that passed {@link verifyIdToken}. */
+export interface IdTokenPayload {
+  iss: string;
+  sub: string;
+  /** Your `client_id`. */
+  aud: string;
+  exp: number;
+  iat: number;
+  nonce: string;
+  auth_time?: number;
+  acr?: string;
+  amr?: string[];
+  azp?: string;
+  sid?: string;
+  [claim: string]: unknown;
 }
 
 /** Options for refreshing an OAuth token. */

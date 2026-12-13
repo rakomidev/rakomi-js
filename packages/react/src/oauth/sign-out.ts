@@ -186,6 +186,16 @@ export interface EndServerSessionInput {
   refreshToken: string | null;
   /** The access token held in memory (a first-party session: logged out with it). */
   accessToken: string | null;
+  /**
+   * A client session without a refresh token: revoke the access token instead (RFC 7009,
+   * `token_type_hint=access_token`). Set for tokens a refused sign-in will not keep.
+   */
+  revokeAccessTokenWithoutRefreshToken?: boolean;
+  /**
+   * A client session's tokens that will not be kept: after the refresh token, the access token is
+   * revoked too (RFC 7009, `token_type_hint=access_token`). The outcome is the refresh token's.
+   */
+  alsoRevokeAccessToken?: boolean;
   /** The stored refresh token could not be read: whether a session is stored is unknown. */
   unreadable?: boolean;
   clientId: string;
@@ -208,7 +218,7 @@ export async function endServerSession(input: EndServerSessionInput): Promise<Se
   const backoffMs = input.backoffMs ?? SIGN_OUT_BACKOFF_MS;
   const sleep = input.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
-  const revokeOnce = async (refreshToken: string): Promise<Response> => {
+  const revokeOnce = async (token: string, tokenTypeHint: 'refresh_token' | 'access_token'): Promise<Response> => {
     let metadata: IssuerMetadata;
     try {
       metadata = await input.metadata.get();
@@ -222,7 +232,7 @@ export async function endServerSession(input: EndServerSessionInput): Promise<Se
     return input.fetch(metadata.revocationEndpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
-      body: new URLSearchParams({ token: refreshToken, token_type_hint: 'refresh_token', client_id: input.clientId }),
+      body: new URLSearchParams({ token, token_type_hint: tokenTypeHint, client_id: input.clientId }),
     });
   };
 
@@ -270,8 +280,15 @@ export async function endServerSession(input: EndServerSessionInput): Promise<Se
   }
   if (refreshToken === null && accessToken === null) return { serverSession: 'none' };
   if (kind === 'client') {
-    if (refreshToken === null) return notConfirmed('sign_out_refresh_token_missing');
-    return withRetry(() => revokeOnce(refreshToken));
+    if (refreshToken === null) {
+      if (input.revokeAccessTokenWithoutRefreshToken === true && accessToken !== null) {
+        return withRetry(() => revokeOnce(accessToken, 'access_token'));
+      }
+      return notConfirmed('sign_out_refresh_token_missing');
+    }
+    const outcome = await withRetry(() => revokeOnce(refreshToken, 'refresh_token'));
+    if (input.alsoRevokeAccessToken === true && accessToken !== null) await withRetry(() => revokeOnce(accessToken, 'access_token'));
+    return outcome;
   }
   if (kind === 'first_party') {
     if (accessToken === null) return notConfirmed('sign_out_access_token_missing');

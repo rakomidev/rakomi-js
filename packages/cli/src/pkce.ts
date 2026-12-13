@@ -21,11 +21,18 @@ export function generateState(): string {
   return base64url(randomBytes(16));
 }
 
+/** OpenID Connect `nonce` (OIDC Core §3.1.2.1): 32 random bytes, base64url (43 characters). */
+export function generateNonce(): string {
+  return base64url(randomBytes(32));
+}
+
 export interface PkcePair {
   readonly codeVerifier: string;
   readonly codeChallenge: string;
   readonly codeChallengeMethod: 'S256';
   readonly state: string;
+  /** Sent with the `openid` scope; an ID token in the token response must carry it back. */
+  readonly nonce: string;
 }
 
 export function generatePkcePair(): PkcePair {
@@ -35,5 +42,6 @@ export function generatePkcePair(): PkcePair {
     codeChallenge: codeChallengeS256(codeVerifier),
     codeChallengeMethod: 'S256',
     state: generateState(),
+    nonce: generateNonce(),
   };
 }

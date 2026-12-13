@@ -12,6 +12,7 @@ import {
   discoveryOriginFor,
   type JwksCache,
   type JwksDocument,
+  JwksUnavailableError,
 } from '@rakomi/sdk-core';
 
 import type { SdkFetchFn } from '../lib/fetch-client.js';
@@ -22,7 +23,25 @@ import type { SdkFetchFn } from '../lib/fetch-client.js';
  */
 export const ID_TOKEN_CLOCK_TOLERANCE_SECONDS = 300;
 
-export type IdTokenVerifier = (idToken: string, userId: string) => Promise<boolean>;
+/**
+ * `verified`; `refused` (the token fails a check); `keys_unavailable` (the issuer's discovery document
+ * or key set could not be fetched: no answer or a non-2xx one), which refuses nothing.
+ */
+export type IdTokenVerdict = 'verified' | 'refused' | 'keys_unavailable';
+
+export type IdTokenVerifier = (idToken: string, userId: string) => Promise<IdTokenVerdict>;
+
+/** The discovery document or the key set could not be fetched. */
+class KeysUnavailableError extends Error {}
+
+/** `fetch` of a signing-key document: a transport failure is `KeysUnavailableError`. */
+async function fetchKeyDocument(fetchFn: SdkFetchFn, url: string): Promise<Response> {
+  try {
+    return await fetchFn(url, { method: 'GET', headers: { Accept: 'application/json' } });
+  } catch {
+    throw new KeysUnavailableError('keys_unavailable');
+  }
+}
 
 /**
  * A verifier against the configured issuer's signing keys (the `jwks_uri` of its discovery
@@ -40,10 +59,10 @@ export function createIdTokenVerifier(options: {
 }): IdTokenVerifier {
   const resolver = createIssuerJwksUriResolver({
     fetchDiscoveryDocument: async (url) => {
-      const response = await options.fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
+      const response = await fetchKeyDocument(options.fetch, url);
       if (response.status === 404) return null;
       if (!response.ok) {
-        throw new Error(`discovery fetch failed: HTTP ${response.status}`);
+        throw new KeysUnavailableError(`discovery fetch failed: HTTP ${response.status}`);
       }
       return response.json();
     },
@@ -53,9 +72,9 @@ export function createIdTokenVerifier(options: {
     cache ??= createJwksCache({
       fetchJwks: async () => {
         const uri = await resolver.resolve(options.issuer, discoveryOriginFor(options.issuer, options.baseUrl));
-        const response = await options.fetch(uri, { method: 'GET', headers: { Accept: 'application/json' } });
+        const response = await fetchKeyDocument(options.fetch, uri);
         if (!response.ok) {
-          throw new Error(`JWKS fetch failed: HTTP ${response.status}`);
+          throw new KeysUnavailableError(`JWKS fetch failed: HTTP ${response.status}`);
         }
         return (await response.json()) as JwksDocument;
       },
@@ -63,7 +82,7 @@ export function createIdTokenVerifier(options: {
     return cache;
   };
 
-  return async (idToken: string, userId: string): Promise<boolean> => {
+  return async (idToken: string, userId: string): Promise<IdTokenVerdict> => {
     try {
       const { payload } = await jwks().withKeyRotationRetry((keySet) =>
         jwtVerify(idToken, keySet, {
@@ -77,11 +96,11 @@ export function createIdTokenVerifier(options: {
       );
       const azp = payload['azp'];
       if ((Array.isArray(payload.aud) && payload.aud.length > 1) || azp !== undefined) {
-        if (azp !== options.clientId) return false;
+        if (azp !== options.clientId) return 'refused';
       }
-      return typeof payload.sub === 'string' && payload.sub !== '' && payload.sub === userId;
-    } catch {
-      return false;
+      return typeof payload.sub === 'string' && payload.sub !== '' && payload.sub === userId ? 'verified' : 'refused';
+    } catch (err) {
+      return err instanceof KeysUnavailableError || err instanceof JwksUnavailableError ? 'keys_unavailable' : 'refused';
     }
   };
 }
