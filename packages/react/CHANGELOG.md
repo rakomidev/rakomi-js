@@ -1,3 +1,7 @@
+## 0.20.1 — 2026-12-16
+
+- The previous version of this package was tagged but never published to npm (`@rakomi/sdk-core` 0.18.0, `@rakomi/node` 0.21.0, `@rakomi/react` 0.20.0, `@rakomi/react-native` 0.18.0, `rakomi` 0.7.1). This release is the first to publish the changes listed under that version.
+
 ## 0.20.0 — 2026-12-16
 
 - **Breaking:** the redirect sign-in reads `authorization_endpoint` and `token_endpoint`, and a hosted-login session's refresh reads `token_endpoint`, from the issuer's discovery document, whose `issuer` must equal the configured `issuer`; both endpoints need `https` like the others (plain `http` only on `localhost`). They are no longer built from `baseUrl`, and the `api.` → `accounts.` host guess used when discovery did not answer is gone. A document that cannot be read or trusted, or that names no such endpoint, fails the sign-in before the browser navigates or before the code is exchanged (`NETWORK_ERROR` `discovery_unavailable`; `INVALID_CONFIG` `discovery_untrusted`, `authorization_endpoint_missing`, `token_endpoint_missing`). A hosted-login refresh then sends nothing and keeps the refresh token: an unreachable document is retried with backoff, an untrusted one is held as a configuration error.

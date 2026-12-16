@@ -1,3 +1,8 @@
+## 0.18.1 — 2026-12-16
+
+- `startSocialSignIn()` no longer carries a stand-in host for an authorization endpoint that is still to be discovered. While the request parameters (`acrValues`, `prompt`, `maxAge`) are checked before discovery, the configured `expectedIssuer` stands in for the endpoint; an invalid parameter is still refused with `INVALID_CONFIG` before any browser, storage or network work, and the discovered endpoint is checked after discovery as before.
+- The previous version of this package was tagged but never published to npm (`@rakomi/sdk-core` 0.18.0, `@rakomi/node` 0.21.0, `@rakomi/react` 0.20.0, `@rakomi/react-native` 0.18.0, `rakomi` 0.7.1). This release is the first to publish the changes listed under that version.
+
 ## 0.18.0 — 2026-12-16
 
 - DPoP now starts at sign-in and survives an app restart.

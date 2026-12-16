@@ -774,7 +774,6 @@ export type DpopProofRejectionReason =
   | 'malformed'
   | 'multi_header'
   | 'typ_rejected'
-  | 'kid_forbidden'
   | 'crit_rejected'
   | 'alg_rejected'
   | 'private_jwk_params'

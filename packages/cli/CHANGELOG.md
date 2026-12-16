@@ -1,3 +1,7 @@
+## 0.7.2 — 2026-12-16
+
+- The previous version of this package was tagged but never published to npm (`@rakomi/sdk-core` 0.18.0, `@rakomi/node` 0.21.0, `@rakomi/react` 0.20.0, `@rakomi/react-native` 0.18.0, `rakomi` 0.7.1). This release is the first to publish the changes listed under that version.
+
 ## 0.7.1 — 2026-12-16
 
 - `rakomi login --device` polls every 5 seconds when the device authorization response names no `interval`, or one that is not a positive number (RFC 8628 §3.2). Before, a missing `interval` made it poll without waiting.
