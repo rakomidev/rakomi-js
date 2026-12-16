@@ -71,6 +71,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   assertPasskey,
   type AssertPasskeyResult,
+  type AuthHeadersProvider,
   deletePasskey as deletePasskeyCore,
   type DeletePasskeyResult,
   isPasskeySupported,
@@ -178,7 +179,8 @@ function isCeremonyBusy(busy: Record<ActionKey, boolean>): boolean {
 type ResultLike = { ok: true } | { ok: false; error: PasskeyError };
 
 interface Session {
-  accessToken: string;
+  /** Presents the session's access token on a request. This package has no DPoP: always `Bearer`. */
+  authHeaders: AuthHeadersProvider;
   userId: string;
 }
 
@@ -272,7 +274,8 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
         ? passkeyError('PASSKEY_NETWORK_ERROR', token.error.message)
         : expired();
     }
-    return { accessToken: token.token, userId: auth.userId };
+    const bearer = { Authorization: `Bearer ${token.token}` };
+    return { authHeaders: async () => bearer, userId: auth.userId };
   }, [auth]);
 
   /**
@@ -316,7 +319,7 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
   );
 
   const sessionFailure = (session: Session | PasskeyError): session is PasskeyError =>
-    !('accessToken' in session);
+    !('authHeaders' in session);
 
   const signInWithPasskey = useCallback(
     (input: SignInWithPasskeyInput = {}): Promise<AssertPasskeyResult> =>
@@ -359,7 +362,7 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
           http,
           baseUrl: internals.baseUrl,
           clientId: internals.clientId,
-          accessToken: session.accessToken,
+          authHeaders: session.authHeaders,
           adapter,
           signal,
         });
@@ -376,7 +379,7 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
           http,
           baseUrl: internals.baseUrl,
           clientId: internals.clientId,
-          accessToken: session.accessToken,
+          authHeaders: session.authHeaders,
           stepUpToken: input.stepUpToken,
           adapter,
           nickname: input.nickname,
@@ -398,7 +401,7 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
             http,
             baseUrl: internals.baseUrl,
             clientId: internals.clientId,
-            accessToken: session.accessToken,
+            authHeaders: session.authHeaders,
             stepUpToken: input.stepUpToken,
             userId: session.userId,
             signal,
@@ -423,7 +426,7 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
             http,
             baseUrl: internals.baseUrl,
             clientId: internals.clientId,
-            accessToken: session.accessToken,
+            authHeaders: session.authHeaders,
             stepUpToken: input.stepUpToken,
             userId: session.userId,
             passkeyId: input.passkeyId,
@@ -455,7 +458,7 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
             http,
             baseUrl: internals.baseUrl,
             clientId: internals.clientId,
-            accessToken: session.accessToken,
+            authHeaders: session.authHeaders,
             stepUpToken: input.stepUpToken,
             userId: session.userId,
             passkeyId: input.passkeyId,

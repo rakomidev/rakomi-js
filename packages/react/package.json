@@ -1,6 +1,6 @@
 {
   "name": "@rakomi/react",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "description": "React SDK for Rakomi authentication — hooks and prebuilt UI components.",
   "keywords": [
     "rakomi",
@@ -134,7 +134,7 @@
   },
   "dependencies": {
     "@rakomi/sdk-core": "workspace:^",
-    "@simplewebauthn/browser": "13.2.0",
+    "@simplewebauthn/browser": "13.3.0",
     "jose": "^6.2.3"
   }
 }

@@ -10,6 +10,7 @@ import type { HttpClient } from '../types/adapters.js';
 import type { OAuthTokenResponse } from '../types/auth.js';
 import type { AuthError } from '../types/auth-error.js';
 import { networkError, parseTokenEndpointError, unreadableRefreshResponseError } from './errors.js';
+import { browserOfflineBeforeSend, isRequestNeverSent } from './refresh-retry.js';
 
 export interface ExchangeAuthCodeInput {
   http: HttpClient;
@@ -153,6 +154,12 @@ export async function refreshAccessToken(input: {
    */
   firstPartyApiKey?: string;
   /**
+   * The platform's connectivity flag read before the send (`true` = the device is offline). A failed send
+   * with this set is a request that never left: the token is kept and retried later (see `isRequestNeverSent`).
+   * When omitted, the browser flag (`navigator.onLine`) is read before the send.
+   */
+  offline?: boolean;
+  /**
  * Optional RFC 9449 DPoP proof attached as the `DPoP` request header
  * Present for a DPoP-bound session;
  * absent (Bearer) otherwise. Additive + web-safe.
@@ -167,6 +174,7 @@ export async function refreshAccessToken(input: {
         refresh_token: input.refreshToken,
         client_id: input.clientId,
       });
+  const offlineBeforeSend = input.offline ?? browserOfflineBeforeSend();
   let response: Response;
   try {
     response = await input.http.fetch(input.tokenEndpoint, {
@@ -180,7 +188,10 @@ export async function refreshAccessToken(input: {
       body,
     });
   } catch (err) {
-    return { ok: false, error: networkError(err instanceof Error ? err.message : 'fetch failed') };
+    return {
+      ok: false,
+      error: networkError(err instanceof Error ? err.message : 'fetch failed', isRequestNeverSent(err, offlineBeforeSend)),
+    };
   }
   if (!response.ok) {
     let parsed: { error?: string; error_description?: string; request_id?: string } = {};

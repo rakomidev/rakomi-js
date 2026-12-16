@@ -10,6 +10,7 @@ import { checkMagicLinkSession, extractRequestId, type MagicLinkSessionCheck } f
 
 import { normalizeNetworkError,sdkFetch } from '../lib/fetch-client.js';
 import type { AuthError, OAuthTokenResponse } from '../types.js';
+import { bearerHeaders } from './bearer-headers.js';
 
 type MfaVerifyResult =
   | { ok: true; data: OAuthTokenResponse }
@@ -30,7 +31,7 @@ export async function verifyMfaLogin(options: {
    * the signed-in user. The session is kept only for the address the link was asked for, and never
    * replaces a different signed-in account without `confirmAccountSwitch` (`MAGIC_LINK_REFUSED`).
    */
-  magicLink?: MagicLinkSessionCheck;
+  magicLink?: Omit<MagicLinkSessionCheck, 'presentToken'>;
 }): Promise<MfaVerifyResult> {
   const { baseUrl, apiKey, challengeToken, code, signal } = options;
 
@@ -71,7 +72,7 @@ export async function verifyMfaLogin(options: {
   }
 
   if (options.magicLink) {
-    const refusal = await checkMagicLinkSession({ fetch: sdkFetch }, r['access_token'], options.magicLink);
+    const refusal = await checkMagicLinkSession({ fetch: sdkFetch }, r['access_token'], { ...options.magicLink, presentToken: bearerHeaders });
     if (refusal) return refusal;
   }
 

@@ -12,7 +12,7 @@
 import type { HttpClient } from '../types/adapters.js';
 import { getCredential, guardAdapter } from './ceremony.js';
 import { malformedResponseError } from './errors.js';
-import { passkeyRequest, readJson } from './http.js';
+import { type AuthHeadersProvider, passkeyRequest, readJson } from './http.js';
 import type {
   PasskeyCeremonyAdapter,
   PublicKeyCredentialRequestOptionsJSON,
@@ -23,7 +23,8 @@ export interface StepUpWithPasskeyInput {
   http: HttpClient;
   baseUrl: string;
   clientId: string;
-  accessToken: string;
+  /** Presents the access token on each request (see {@link AuthHeadersProvider}). */
+  authHeaders: AuthHeadersProvider;
   adapter: PasskeyCeremonyAdapter;
   signal?: AbortSignal;
   /**
@@ -42,7 +43,7 @@ export async function stepUpWithPasskey(input: StepUpWithPasskeyInput): Promise<
     http: input.http,
     url: `${input.baseUrl}/v1/auth/step-up/passkey/options`,
     clientId: input.clientId,
-    accessToken: input.accessToken,
+    authHeaders: input.authHeaders,
     surface: 'step-up',
     signal: input.signal,
   });
@@ -76,7 +77,7 @@ export async function stepUpWithPasskey(input: StepUpWithPasskeyInput): Promise<
     http: input.http,
     url: `${input.baseUrl}/v1/auth/step-up/passkey/verify`,
     clientId: input.clientId,
-    accessToken: input.accessToken,
+    authHeaders: input.authHeaders,
     surface: 'step-up',
     signal: input.signal,
     body: { assertion: ceremony.credential },

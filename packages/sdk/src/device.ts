@@ -16,6 +16,7 @@ import {
   parseRetryAfterSeconds,
   RakomiError,
 } from './errors.js';
+import { resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
 import type { OAuthTokenResponse, SdkError, VerifyResult } from './types.js';
 
 const DEFAULT_BASE_URL = 'https://api.rakomi.com';
@@ -36,6 +37,11 @@ export interface StartDeviceAuthorizationOptions {
   /** OIDC nonce — propagated into id_token at success-poll time. */
   nonce?: string;
   baseUrl?: string;
+  /**
+   * The issuer of your environment, exactly (the `iss` its tokens carry). Required: the endpoints
+   * called are the ones its discovery document names (fetched from `baseUrl` for a platform issuer).
+   */
+  issuer?: string;
 }
 
 export interface DeviceAuthorizationIssued {
@@ -53,6 +59,11 @@ export interface PollForDeviceTokenOptions {
   clientId: string;
   clientSecret?: string;
   baseUrl?: string;
+  /**
+   * The issuer of your environment, exactly (the `iss` its tokens carry). Required: the endpoints
+   * called are the ones its discovery document names (fetched from `baseUrl` for a platform issuer).
+   */
+  issuer?: string;
   /** Honored by the underlying fetch — aborting cancels the in-flight request. */
   signal?: AbortSignal;
 }
@@ -72,6 +83,11 @@ export interface RunDeviceFlowOptions {
   scope?: string | string[];
   nonce?: string;
   baseUrl?: string;
+  /**
+   * The issuer of your environment, exactly (the `iss` its tokens carry). Required: the endpoints
+   * called are the ones its discovery document names (fetched from `baseUrl` for a platform issuer).
+   */
+  issuer?: string;
   /** Called once with the issued user_code + verification URLs so the caller can display them. */
   onCode: (issued: DeviceAuthorizationIssued) => void | Promise<void>;
   signal?: AbortSignal;
@@ -80,7 +96,7 @@ export interface RunDeviceFlowOptions {
 }
 
 /**
- * POST /oauth/device/code — initiate a device authorization request.
+ * Initiate a device authorization request at the issuer's `device_authorization_endpoint`.
  */
 export async function startDeviceAuthorization(
   options: StartDeviceAuthorizationOptions,
@@ -96,9 +112,12 @@ export async function startDeviceAuthorization(
   }
   if (options.nonce) body.set('nonce', options.nonce);
 
+  const endpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'device_authorization_endpoint');
+  if (!endpoint.ok) return endpoint;
+
   let response: Response;
   try {
-    response = await fetch(`${baseUrl}/oauth/device/code`, {
+    response = await fetch(endpoint.data, {
       method: 'POST',
       redirect: 'error',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -136,7 +155,7 @@ export async function startDeviceAuthorization(
 }
 
 /**
- * POST /oauth/token — single poll for a device authorization grant.
+ * Single poll of the issuer's `token_endpoint` for a device authorization grant.
  *
  * Returns:
  *   - ok: true → access_token + refresh_token (+ id_token if openid was requested)
@@ -161,9 +180,12 @@ export async function pollForDeviceToken(
   if (options.clientSecret) params.client_secret = options.clientSecret;
   const body = new URLSearchParams(params);
 
+  const endpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint');
+  if (!endpoint.ok) return endpoint;
+
   let response: Response;
   try {
-    response = await fetch(`${baseUrl}/oauth/token`, {
+    response = await fetch(endpoint.data, {
       method: 'POST',
       redirect: 'error',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -242,6 +264,7 @@ export async function awaitDeviceTokens(
       clientId: options.clientId,
       clientSecret: options.clientSecret,
       baseUrl: options.baseUrl,
+      issuer: options.issuer,
       signal: options.signal,
     });
 
@@ -249,6 +272,7 @@ export async function awaitDeviceTokens(
 
     const transient =
       result.error.code === 'oauth/temporarily_unavailable' ||
+      result.error.code === 'oauth/discovery_unavailable' ||
       (result.error.code === 'oauth/network_error' && !options.signal?.aborted);
     if (transient) {
       transientFailures++;
@@ -287,6 +311,7 @@ export async function run(
     scope: options.scope,
     nonce: options.nonce,
     baseUrl: options.baseUrl,
+    issuer: options.issuer,
   });
   if (!issued.ok) return { ok: false, error: issued.error };
 
@@ -310,6 +335,7 @@ export async function run(
     intervalSeconds: issued.data.interval,
     timeoutMs: options.timeoutMs ?? issued.data.expires_in * 1000,
     baseUrl: options.baseUrl,
+    issuer: options.issuer,
     signal: options.signal,
   });
 }

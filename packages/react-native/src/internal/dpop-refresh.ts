@@ -30,6 +30,8 @@ export interface DpopRefreshError {
   message: string;
   /** The underlying token-endpoint failure (HTTP status, OAuth `error`, `Retry-After`), when there was one. */
   cause?: AuthError;
+  /** `true` when the request was sent, its answer was lost and one immediate retry did not settle it. */
+  outcomeUnknown?: boolean;
 }
 
 export type DpopRefreshResult =
@@ -49,6 +51,8 @@ export interface RefreshWithDpopInput {
   firstPartyApiKey?: string;
   /** When bound, a proof is attached; absent / unbound ⇒ a plain Bearer refresh. */
   dpopSession?: DpopSession;
+  /** The connectivity flag read before the send (`true` = offline): a failed send is then a request that never left. */
+  offline?: boolean;
 }
 
 function err(cls: DpopRefreshErrorClass, message: string, cause?: AuthError): { ok: false; error: DpopRefreshError } {
@@ -80,7 +84,8 @@ export async function refreshWithDpop(input: RefreshWithDpopInput): Promise<Dpop
   });
   if (outcome.uncertainAfter !== undefined) {
     const cause = refreshOutcomeUnknownError(outcome.uncertainAfter);
-    return err('invalid_refresh_token', cause.code === 'REFRESH_FAILED' ? cause.message : 'refresh outcome unknown', cause);
+    const unknown = err('invalid_refresh_token', cause.code === 'REFRESH_FAILED' ? cause.message : 'refresh outcome unknown', cause);
+    return { ...unknown, error: { ...unknown.error, outcomeUnknown: true } };
   }
   return outcome.result;
 }
@@ -96,6 +101,7 @@ async function refreshWithDpopOnce(input: RefreshWithDpopInput): Promise<DpopRef
       refreshToken: input.refreshToken,
       clientId: input.clientId,
       ...(input.firstPartyApiKey !== undefined && { firstPartyApiKey: input.firstPartyApiKey }),
+      ...(input.offline !== undefined && { offline: input.offline }),
     });
     if (result.ok) {
       await session?.observeTokenType(result.tokens.token_type, false);
@@ -118,6 +124,7 @@ async function refreshWithDpopOnce(input: RefreshWithDpopInput): Promise<DpopRef
     refreshToken: input.refreshToken,
     clientId: input.clientId,
     ...(input.firstPartyApiKey !== undefined && { firstPartyApiKey: input.firstPartyApiKey }),
+    ...(input.offline !== undefined && { offline: input.offline }),
     dpopProof: proof,
   });
 
@@ -135,6 +142,7 @@ async function refreshWithDpopOnce(input: RefreshWithDpopInput): Promise<DpopRef
       refreshToken: input.refreshToken,
       clientId: input.clientId,
       ...(input.firstPartyApiKey !== undefined && { firstPartyApiKey: input.firstPartyApiKey }),
+      ...(input.offline !== undefined && { offline: input.offline }),
       dpopProof: retryProof,
     });
   }

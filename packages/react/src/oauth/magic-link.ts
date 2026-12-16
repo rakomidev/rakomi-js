@@ -17,6 +17,7 @@ import {
 import { normalizeNetworkError,sdkFetch } from '../lib/fetch-client.js';
 import type { AuthError, OAuthTokenResponse } from '../types.js';
 import { requiresHttpsUpgrade } from '../utils/safe-url.js';
+import { bearerHeaders } from './bearer-headers.js';
 import { magicLinkDeviceSecret, newMagicLinkDeviceSecret, newMagicLinkNonce } from './magic-link-device-key.js';
 import { webCryptoProvider } from './pkce.js';
 
@@ -230,6 +231,7 @@ export async function verifyMagicLinkToken(options: {
 
   const refusal = await checkMagicLinkSession({ fetch: sdkFetch }, r['access_token'], {
     baseUrl,
+    presentToken: bearerHeaders,
     pending,
     signedInUserId: options.signedInUserId,
     confirmAccountSwitch: options.confirmAccountSwitch,

@@ -9,7 +9,16 @@ export interface DeviceCodeIssued {
   readonly verification_uri: string;
   readonly verification_uri_complete: string;
   readonly expires_in: number;
-  readonly interval: number;
+  /** Seconds between polls; optional in the response, 5 when absent (RFC 8628 §3.2). */
+  readonly interval?: number;
+}
+
+/** The polling interval when the response names none, or names one that is not a positive number (RFC 8628 §3.2). */
+export const DEFAULT_DEVICE_POLL_INTERVAL_S = 5;
+
+function pollIntervalSeconds(issued: DeviceCodeIssued): number {
+  const { interval } = issued;
+  return typeof interval === 'number' && Number.isFinite(interval) && interval > 0 ? interval : DEFAULT_DEVICE_POLL_INTERVAL_S;
 }
 
 export interface DeviceTokenResult {
@@ -81,7 +90,7 @@ export async function loginWithDeviceGrant(
   const issued = await requestDeviceCode(deps, opts);
   deps.onWaiting?.(issued);
 
-  let intervalMs = issued.interval * 1000;
+  let intervalMs = pollIntervalSeconds(issued) * 1000;
   const deadline = Date.now() + issued.expires_in * 1000;
   for (;;) {
     if (Date.now() >= deadline) {

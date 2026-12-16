@@ -133,6 +133,9 @@ export function resolveVerbose(_req: MiddlewareRequest, environmentOverride?: Sd
   return false;
 }
 
+const BEARER_CHALLENGE = 'Bearer realm="rakomi"';
+const BEARER_INVALID_TOKEN_CHALLENGE = 'Bearer realm="rakomi", error="invalid_token"';
+
 export function createMiddleware(
   verifyTokenFn: VerifyTokenFn,
   options?: MiddlewareOptions,
@@ -158,6 +161,9 @@ export function createMiddleware(
             docs_url: 'https://docs.rakomi.dev/sdk/errors#token-missing',
           };
 
+          if (typeof res.setHeader === 'function') {
+            res.setHeader('WWW-Authenticate', BEARER_CHALLENGE);
+          }
           if (options?.onError) {
             options.onError(error, req, res);
             return;
@@ -193,15 +199,22 @@ export function createMiddleware(
         }
 
         if (!result.ok) {
-          if (result.error.code === 'token/invalid_dpop_proof' && typeof res.setHeader === 'function') {
-            res.setHeader('WWW-Authenticate', DPOP_WWW_AUTHENTICATE);
+          const code = result.error.code;
+          const status = code === 'jwks/fetch_failed' || code === 'jwks/invalid_response' ? 503
+            : code.startsWith('config/') ? 500
+            : 401;
+          if (status === 401 && typeof res.setHeader === 'function') {
+            res.setHeader(
+              'WWW-Authenticate',
+              code === 'token/invalid_dpop_proof' ? DPOP_WWW_AUTHENTICATE : BEARER_INVALID_TOKEN_CHALLENGE,
+            );
           }
           if (options?.onError) {
             options.onError(result.error, req, res);
             return;
           }
 
-          res.status(401).json(formatWireError(result.error, verbose));
+          res.status(status).json(formatWireError(result.error, verbose));
           return;
         }
 

@@ -29,13 +29,16 @@ import { startSocialSignIn } from '../oauth/social-auth.js';
 
 export interface SignInProps {
   /**
-   * Full authorization-endpoint URL to open the system browser to. Default: resolved via OIDC
-   * discovery against `baseUrl` (cached, with a host-naming fallback) — see `useRakomiContext()`'s
-   * `authorizationEndpointCache`. A bare `${baseUrl}/oauth/authorize` is NOT a valid default: that
-   * path on the API host returns JSON, not the hosted login UI.
+   * Full authorization-endpoint URL to open the system browser to. Default: the
+   * `authorization_endpoint` of the issuer's discovery document (`RakomiProvider issuer`), which
+   * must name that issuer and be https. When it cannot be read or trusted the sign-in fails before
+   * the browser opens; nothing is built from `baseUrl`.
    */
   authorizationEndpoint?: string;
-  /** RFC 6749 §3.2 token endpoint used for the PKCE code→token exchange, default `${baseUrl}/oauth/token`. */
+  /**
+   * RFC 6749 §3.2 token endpoint used for the PKCE code→token exchange. Default: the
+   * `token_endpoint` of the issuer's discovery document.
+   */
   tokenEndpoint?: string;
   /** Social providers to render. Default: ['google']. */
   providers?: string[];
@@ -58,7 +61,6 @@ export function SignIn(props: SignInProps): ReactNode {
   const [step, setStep] = useState<Step>({ kind: 'methods' });
   const [busy, setBusy] = useState(false);
 
-  const tokenEndpoint = props.tokenEndpoint ?? '/oauth/token';
   const providers = props.providers ?? ['google'];
 
   async function onProviderPress(provider: string) {
@@ -66,23 +68,11 @@ export function SignIn(props: SignInProps): ReactNode {
     setBusy(true);
     ctx.events.push({ type: 'sign_in_attempted', severity: 'info', metadata: { provider } });
 
-    let authorizationEndpoint = props.authorizationEndpoint;
-    if (!authorizationEndpoint) {
-      const resolved = await ctx.authorizationEndpointCache.resolve(ctx.baseUrl);
-      if (!resolved.ok) {
-        ctx.events.push({ type: 'sign_in_failed', severity: 'warning', error: resolved.error });
-        setStep({ kind: 'error', error: resolved.error });
-        setBusy(false);
-        return;
-      }
-      authorizationEndpoint = resolved.authorizationEndpoint;
-    }
-
     const outcome = await startSocialSignIn({
       adapter: ctx.adapter,
       http: ctx.http,
-      authorizationEndpoint,
-      tokenEndpoint,
+      ...(props.authorizationEndpoint !== undefined ? { authorizationEndpoint: props.authorizationEndpoint } : {}),
+      ...(props.tokenEndpoint !== undefined ? { tokenEndpoint: props.tokenEndpoint } : {}),
       clientId: ctx.publishableKey,
       redirectUri: ctx.redirectUri,
       expectedIssuer: ctx.issuer,

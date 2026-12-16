@@ -40,6 +40,11 @@ export type AuthError =
       oauthError?: string;
       /** Server `Retry-After` in milliseconds (RFC 9110 §10.2.3), when sent. */
       retryAfterMs?: number;
+      /**
+       * `true` when the request provably never left (offline before the send, connection refused, DNS failure):
+       * the refresh token was not presented, the session is kept and the same token is retried later.
+       */
+      requestNotSent?: boolean;
     }
   | { code: 'OAUTH_CALLBACK_ERROR'; oauthError: string; description: string; requestId?: string }
   | { code: 'TENANT_SUSPENDED'; reason: string; appealUrl?: string; requestId?: string }
@@ -99,6 +104,12 @@ export type AuthError =
       reason: 'not_requested' | 'request_expired' | 'other_account' | 'account_switch_declined';
       message: string;
       requestId?: string;
+      /**
+       * Set when the session the link created was refused but its logout was NOT sent, because the
+       * headers presenting its access token could not be built (a DPoP proof). The session then lives
+       * until it expires. The value is the reason.
+       */
+      sessionNotEnded?: string;
     }
   | { code: 'NETWORK_ERROR'; message: string; requestId?: string }
   | { code: 'PROVIDER_ERROR'; message: string; requestId?: string }

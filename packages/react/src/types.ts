@@ -9,6 +9,8 @@
  */
 
 import type { OrgMembership, SdkError, TokenPayload, VerifyResult } from '@rakomi/node';
+
+import type { TokenStorage } from './storage.js';
 export type { OrgMembership, SdkError, TokenPayload, VerifyResult };
 
 import type { Locale } from './i18n/types.js';
@@ -348,14 +350,8 @@ export interface SessionInfo {
   isCurrent: boolean;
 }
 
-/**
- * Async-compatible storage interface (supports React Native expo-secure-store via Promise return).
- */
-export interface TokenStorage {
-  getItem(key: string): string | null | Promise<string | null>;
-  setItem(key: string, value: string): void | Promise<void>;
-  removeItem(key: string): void | Promise<void>;
-}
+/** Where the refresh token is kept; defined (with its contract) in `storage.ts`. */
+export type { TokenStorage } from './storage.js';
 
 export interface InitialAuthState {
   userId?: string;
@@ -368,10 +364,17 @@ export interface RakomiProviderProps {
   /**
    * Required. The issuer of your environment: the exact `iss` its tokens carry (an absolute https
    * URL; plain http only on localhost). Sign-out reads the revocation and end-session endpoints from
-   * this issuer's discovery document, and the ID token of a hosted-login sign-in is verified against
-   * its signing keys. The provider throws without it.
+   * this issuer's discovery document, and the access token of every sign-in and refresh, and the ID
+   * token of a hosted-login sign-in, are verified against its signing keys. The provider throws
+   * without it.
    */
   issuer: string;
+  /**
+   * The expected `aud` of your environment's access tokens. Default: the platform audience. Set it
+   * when your tokens carry another one (for example a sandbox environment's). A token without an
+   * `aud` that names this value is refused. A non-empty string.
+   */
+  audience?: string;
   redirectUrl?: string;
   /**
    * Where the issuer's logout page returns the browser after `signOut()` ends the hosted login.

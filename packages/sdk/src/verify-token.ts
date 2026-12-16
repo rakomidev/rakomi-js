@@ -39,7 +39,8 @@ import { enforceDpopBinding } from './verify-dpop-binding.js';
 const AUDIENCE = 'https://api.rakomi.com';
 
 const REQUIRED_CLAIMS = ['sub', 'tenant_id', 'iss', 'aud', 'exp', 'iat', 'jti'];
-const USER_REQUIRED_CLAIMS = ['email', 'sid'];
+const USER_REQUIRED_CLAIMS = ['sid'];
+const NON_GUEST_USER_REQUIRED_CLAIMS = ['email'];
 
 function isDevMode(): boolean {
   const g = globalThis as unknown as { process?: { env?: Record<string, string | undefined> } };
@@ -110,7 +111,7 @@ export interface VerifyTokenCoreOptions {
 }
 
 /**
- * Verify a Rakomi access token against the platform audience and the configured `issuer` (matched
+ * Verify a Rakomi access token against `audience` (default: the platform audience) and the configured `issuer` (matched
  * exactly; there is no default). Only a JWT typed as an access token (`typ` `at+jwt` or
  * `application/at+jwt`, RFC 9068 §4) is accepted: an ID token, logout token or SET signed by the same
  * issuer is rejected with `token/malformed` before any claim is read. A DPoP-bound token (`cnf.jkt`)
@@ -124,10 +125,11 @@ export async function verifyToken<T extends TokenPayload = TokenPayload>(
   issuer: string,
   sdkEnvironment?: 'live' | 'test',
   dpop?: DpopVerifyOptions,
+  audience: string = AUDIENCE,
 ): Promise<VerifyResult<T>> {
   return verifyTokenWithOptions<T>(token, jwksCache, {
     issuer,
-    audience: AUDIENCE,
+    audience,
     clockTolerance,
     sdkEnvironment,
     requireAccessTokenTyp: true,
@@ -206,10 +208,15 @@ export async function verifyTokenWithOptions<T extends TokenPayload = TokenPaylo
 
     const isM2MToken = payload.m2m === true;
     if (!isM2MToken) {
-      for (const claim of USER_REQUIRED_CLAIMS) {
+      const userRequired =
+        payload.is_anonymous === true ? USER_REQUIRED_CLAIMS : [...USER_REQUIRED_CLAIMS, ...NON_GUEST_USER_REQUIRED_CLAIMS];
+      for (const claim of userRequired) {
         if (payload[claim] === undefined || payload[claim] === null) {
           return { ok: false, error: TOKEN_MISSING_CLAIMS() };
         }
+      }
+      if (payload.is_anonymous !== true && (typeof payload.email !== 'string' || payload.email === '')) {
+        return { ok: false, error: TOKEN_MISSING_CLAIMS() };
       }
     }
 
@@ -284,6 +291,7 @@ export async function verifyTokenWithOptions<T extends TokenPayload = TokenPaylo
       permissions: guardedPermissions ?? [],
       environment: tokenEnv,
       ...(guardedPublicMetadata !== undefined ? { publicMetadata: guardedPublicMetadata } : {}),
+      ...(payload.is_anonymous === true ? { isAnonymous: true } : {}),
       ...(typeof payload.is_minor === 'boolean' ? { isMinor: payload.is_minor } : {}),
       ...(guardedSubscription !== undefined ? { subscription: guardedSubscription } : {}),
       ...(guardedOrgId !== undefined ? { org_id: guardedOrgId } : {}),

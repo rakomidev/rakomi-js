@@ -33,6 +33,7 @@ export type {
   SocialProviderFlags,
   SwitchOrgResult,
   ThemeMode,
+  TokenRequest,
   TokenResult,
   UserResource,
 } from './types/auth.js';
@@ -84,6 +85,7 @@ export type {
   ResendVerificationInput,
   SignInWithPasswordInput,
   SignInWithPasswordResult,
+  TokenPresenter,
   VerifyEmailInput,
   VerifyEmailOtpInput,
   VerifyEmailResult,
@@ -93,6 +95,7 @@ export type {
 export {
   checkMagicLinkSession,
   createMagicLinkDeviceBinding,
+  endRefusedSession,
   forgotPassword,
   MAGIC_LINK_PENDING_MAX_AGE_MS,
   magicLinkDeviceBinding,
@@ -117,6 +120,7 @@ export {
 } from './passkeys/ceremony.js';
 export type { ApiErrorBody, PasskeySurface } from './passkeys/errors.js';
 export { mapPasskeyHttpError, parseRetryAfterMs, passkeyError } from './passkeys/errors.js';
+export type { AuthHeadersProvider } from './passkeys/http.js';
 export type {
   DeletePasskeyInput,
   ListPasskeysInput,
@@ -169,18 +173,6 @@ export {
   InvalidAuthorizationParameterError,
   RESERVED_AUTHORIZATION_PARAMETERS,
 } from './oauth/authorize.js';
-export type {
-  AuthorizationEndpointCache,
-  AuthorizationEndpointCacheOptions,
-  AuthorizationEndpointDiscoveryDocument,
-  ResolveAuthorizationEndpointResult,
-} from './oauth/discovery.js';
-export {
-  createAuthorizationEndpointCache,
-  deriveAuthorizationEndpointFallback,
-  discoveryIssuerMatchesBaseUrl,
-  UntrustedDiscoveryIssuerError,
-} from './oauth/discovery.js';
 export { networkError, parseOAuthCallbackError, parseTokenEndpointError, refreshOutcomeUnknownError, unreadableRefreshResponseError } from './oauth/errors.js';
 export { discoveryOriginFor } from './oauth/issuer.js';
 export type { IssuerJwksUriResolver, IssuerJwksUriResolverOptions } from './oauth/issuer-jwks.js';
@@ -197,8 +189,10 @@ export type { PkceChallenge } from './oauth/pkce.js';
 export { base64url, generatePkce } from './oauth/pkce.js';
 export { assertRedirectUriShape, InvalidRedirectUriError, redirectUriShapeError } from './oauth/redirect-uri.js';
 export {
+  browserOfflineBeforeSend,
   isDefinitiveRefreshRejection,
   isRefreshRetryOnceStatus,
+  isRequestNeverSent,
   isSettledRefreshResult,
   isTransientStatus,
   MAX_REFRESH_RETRY_AFTER_MS,

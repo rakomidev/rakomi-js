@@ -68,6 +68,10 @@ export function reduce(snapshot: MachineSnapshot, action: MachineAction): Machin
         error: null,
       };
     case 'SIGN_IN_FAILED':
+      if (snapshot.user !== null && snapshot.session !== null) {
+        const state = snapshot.state === 'refreshing' || snapshot.state === 'offline_stale' ? snapshot.state : 'authenticated';
+        return { state, user: snapshot.user, session: snapshot.session, error: action.error };
+      }
       return { state: 'error', user: null, session: null, error: action.error };
     case 'REFRESH_START':
       if (snapshot.state !== 'authenticated' && snapshot.state !== 'offline_stale') return snapshot;

@@ -30,9 +30,25 @@ interface CacheState {
   revocationEpoch: number | null;
   fetchedAt: number;
   maxAge: number;
+  /** Seconds past `maxAge` for which the set may still be served when a refresh fails. */
+  staleIfError: number;
 }
 
 const DEFAULT_MAX_AGE = 3600;
+/** Upper bound for `max-age` and `stale-if-error` taken from the response, in seconds. */
+const MAX_CACHE_SECONDS = 3600;
+/**
+ * Grace period when the response names no `stale-if-error` (RFC 5861 §4): a key set that cannot be
+ * refreshed is served for at most this long past its `max-age`, then verification fails with the
+ * fetch error. A response with `stale-if-error=0` allows none. Keys and the revocation epoch are
+ * never served past `max-age + stale-if-error`.
+ */
+const DEFAULT_STALE_IF_ERROR = 300;
+/** Back-off after consecutive failed refreshes: 1 s, doubling, at most 60 s. */
+const BACKOFF_BASE_MS = 1000;
+const BACKOFF_MAX_MS = 60_000;
+/** A JWKS document larger than this is refused (64 KiB). */
+const MAX_JWKS_BODY_BYTES = 64 * 1024;
 /**
  * Minimum time between two refreshes triggered by an unknown `kid` while the cache is still fresh.
  * Without it every token carrying a new, never-seen `kid` forces a network fetch, so a stream of
@@ -47,6 +63,9 @@ export class JwksCache {
   private cache: CacheState | null = null;
   private refreshPromise: Promise<CacheResult<void>> | null = null;
   private lastRefreshAttemptAt: number | null = null;
+  private consecutiveFailures = 0;
+  private nextAttemptAt = 0;
+  private lastError: SdkError | null = null;
   private readonly source: JwksSource;
 
   constructor(source: JwksSource) {
@@ -72,7 +91,8 @@ export class JwksCache {
    * Returns null if no revocation has occurred or JWKS hasn't been fetched yet.
    */
   getRevocationEpoch(): number | null {
-    return this.cache?.revocationEpoch ?? null;
+    if (!this.cache || !this.isUsable()) return null;
+    return this.cache.revocationEpoch ?? null;
   }
 
   async getKey(kid: string): Promise<CacheResult<ResolvedKey>> {
@@ -89,8 +109,10 @@ export class JwksCache {
       }
     }
 
-    const refreshResult = await this.refresh();
-    if (!refreshResult.ok) {
+    const refreshResult = Date.now() < this.nextAttemptAt && this.lastError
+      ? { ok: false as const, error: this.lastError }
+      : await this.refresh();
+    if (!refreshResult.ok && !(this.cache && this.isUsable())) {
       return refreshResult;
     }
 
@@ -108,7 +130,19 @@ export class JwksCache {
     }
 
     this.lastRefreshAttemptAt = Date.now();
-    this.refreshPromise = this.doRefresh();
+    this.refreshPromise = this.doRefresh().then((result) => {
+      if (result.ok) {
+        this.consecutiveFailures = 0;
+        this.nextAttemptAt = 0;
+        this.lastError = null;
+      } else {
+        this.consecutiveFailures += 1;
+        this.nextAttemptAt =
+          Date.now() + Math.min(BACKOFF_BASE_MS * 2 ** (this.consecutiveFailures - 1), BACKOFF_MAX_MS);
+        this.lastError = result.error;
+      }
+      return result;
+    });
     try {
       return await this.refreshPromise;
     } finally {
@@ -122,6 +156,13 @@ export class JwksCache {
     return elapsed >= this.cache.maxAge;
   }
 
+  /** True while the cached set may still be served: inside `max-age + stale-if-error`. */
+  private isUsable(): boolean {
+    if (!this.cache) return false;
+    const elapsed = (Date.now() - this.cache.fetchedAt) / 1000;
+    return elapsed < this.cache.maxAge + this.cache.staleIfError;
+  }
+
   private async resolveJwksUrl(): Promise<string> {
     if ('jwksUrl' in this.source) return this.source.jwksUrl;
     return resolveIssuerJwksUri(this.source.issuer, this.source.discoveryOrigin);
@@ -132,9 +173,6 @@ export class JwksCache {
     try {
       jwksUrl = await this.resolveJwksUrl();
     } catch (err) {
-      if (this.cache) {
-        return { ok: true, data: undefined };
-      }
       return { ok: false, error: JWKS_FETCH_FAILED(err instanceof Error ? err.message : 'Discovery failed') };
     }
 
@@ -145,9 +183,6 @@ export class JwksCache {
         signal: AbortSignal.timeout(5000),
       });
     } catch (err) {
-      if (this.cache) {
-        return { ok: true, data: undefined };
-      }
       const detail = err instanceof Error
         ? (err.name === 'TimeoutError' ? 'Request timeout' : err.message)
         : 'Network error';
@@ -155,15 +190,14 @@ export class JwksCache {
     }
 
     if (!response.ok) {
-      if (this.cache) {
-        return { ok: true, data: undefined };
-      }
       return { ok: false, error: JWKS_FETCH_FAILED(`HTTP ${response.status}`) };
     }
 
     let body: unknown;
     try {
-      body = await response.json();
+      const text = await readBodyCapped(response, MAX_JWKS_BODY_BYTES);
+      if (text === null) return { ok: false, error: JWKS_INVALID_RESPONSE() };
+      body = JSON.parse(text);
     } catch {
       return { ok: false, error: JWKS_INVALID_RESPONSE() };
     }
@@ -198,7 +232,9 @@ export class JwksCache {
       }
     }
 
-    const maxAge = parseCacheControlMaxAge(response.headers.get('Cache-Control'));
+    const cacheControl = response.headers.get('Cache-Control');
+    const maxAge = parseCacheControlMaxAge(cacheControl);
+    const staleIfError = parseCacheControlStaleIfError(cacheControl);
 
     this.cache = {
       jwksUrl,
@@ -206,6 +242,7 @@ export class JwksCache {
       revocationEpoch,
       fetchedAt: Date.now(),
       maxAge,
+      staleIfError,
     };
 
     return { ok: true, data: undefined };
@@ -217,5 +254,43 @@ function parseCacheControlMaxAge(header: string | null): number {
   const match = header.match(/max-age=(\d+)/);
   if (!match?.[1]) return DEFAULT_MAX_AGE;
   const value = parseInt(match[1], 10);
-  return Number.isFinite(value) && value > 0 ? value : DEFAULT_MAX_AGE;
+  return Number.isFinite(value) && value > 0 ? Math.min(value, MAX_CACHE_SECONDS) : DEFAULT_MAX_AGE;
+}
+
+/** `stale-if-error` (RFC 5861 §4) in seconds, capped; absent or unparsable gives the default bound. */
+function parseCacheControlStaleIfError(header: string | null): number {
+  const match = header?.match(/stale-if-error=(\d+)/);
+  if (!match?.[1]) return DEFAULT_STALE_IF_ERROR;
+  const value = parseInt(match[1], 10);
+  return Number.isFinite(value) && value >= 0 ? Math.min(value, MAX_CACHE_SECONDS) : DEFAULT_STALE_IF_ERROR;
+}
+
+/** The body as text, or `null` when it is larger than `limit` bytes. Never buffers more than `limit` + one chunk. */
+async function readBodyCapped(response: Response, limit: number): Promise<string | null> {
+  const declared = Number(response.headers.get('Content-Length'));
+  if (Number.isFinite(declared) && declared > limit) return null;
+  if (!response.body) {
+    const text = await response.text();
+    return new TextEncoder().encode(text).byteLength > limit ? null : text;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }

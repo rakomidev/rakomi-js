@@ -74,8 +74,9 @@ export const ERROR_CODES = {
   WEBHOOK_INVALID_SECRET: 'webhook/invalid_secret',
   WEBHOOK_MISSING_HEADER: 'webhook/missing_header',
   WEBHOOK_INVALID_BODY: 'webhook/invalid_body',
-  OAUTH_AUTHORIZATION_ENDPOINT_UNRESOLVED: 'oauth/authorization_endpoint_unresolved',
-  OAUTH_DISCOVERY_UNTRUSTED_ISSUER: 'oauth/discovery_untrusted_issuer',
+  OAUTH_DISCOVERY_UNAVAILABLE: 'oauth/discovery_unavailable',
+  OAUTH_DISCOVERY_UNTRUSTED: 'oauth/discovery_untrusted',
+  OAUTH_ENDPOINT_MISSING: 'oauth/endpoint_missing',
   LOGOUT_TOKEN_MISSING_CLAIMS: 'logout_token/missing_claims',
   LOGOUT_TOKEN_MISSING_SUBJECT: 'logout_token/missing_subject',
   LOGOUT_TOKEN_INVALID_EVENTS: 'logout_token/invalid_events',
@@ -474,7 +475,7 @@ export const CONFIG_MISSING_PIN = () =>
 export const CONFIG_MISSING_ISSUER = () =>
   createError(
     'config/missing_issuer',
-    'issuer is required for token verification',
+    'issuer is required: tokens are verified against it and its discovery document names the endpoints the SDK calls',
     'Pass the issuer of the environment whose tokens you accept: the exact iss value its tokens carry, shown for each environment in the dashboard.',
     'new RakomiClient({ apiKey: "akm_live_xxx", issuer: "https://api.rakomi.com/t/tn_..." })',
   );
@@ -609,30 +610,33 @@ export const OAUTH_NETWORK_ERROR = (detail?: string) =>
   );
 
 /**
- * `resolveAuthorizationEndpoint()` could not determine the real hosted-login-UI
- * `authorization_endpoint` for a `baseUrl`: live discovery failed AND the
- * `api.`<->`accounts.` host-naming fallback does not apply. Never guessed —
- * a wrong endpoint would send a browser to a JSON API response instead of a login form.
+ * The issuer's discovery document could not be read (network failure, an error status, no document
+ * at either well-known URL, or a body that is not JSON). No endpoint is guessed, so nothing was sent.
  */
-export const OAUTH_AUTHORIZATION_ENDPOINT_UNRESOLVED = (detail?: string) =>
+export const OAUTH_DISCOVERY_UNAVAILABLE = (detail?: string) =>
   createError(
-    'oauth/authorization_endpoint_unresolved',
-    `Could not resolve the OAuth authorization_endpoint${detail ? `: ${detail}` : ''}`,
-    'Pass an explicit authorizationEndpoint to buildAuthorizeUrl(), or use a baseUrl following the api./accounts. host-naming convention',
+    'oauth/discovery_unavailable',
+    `The issuer's discovery document could not be read${detail ? `: ${detail}` : ''}`,
+    'Check that the issuer is reachable and serves /.well-known/oauth-authorization-server or /.well-known/openid-configuration; try again later',
   );
 
 /**
- * `resolveAuthorizationEndpoint()` fetched a discovery document whose `issuer` field is missing or
- * does not identify the `baseUrl` it was fetched for (RFC 8414 §3.3: "If these values are not
- * identical, the data contained in the response MUST NOT be used"). Distinct from
- * `oauth/authorization_endpoint_unresolved` — this is a resolved-but-UNTRUSTED response, not an
- * unreachable one, so it fails closed rather than falling through to the host-naming fallback.
+ * The issuer's discovery document names another issuer (RFC 8414 §3.3: "the data contained in the
+ * response MUST NOT be used"), or an endpoint in it is not https. Nothing was sent.
  */
-export const OAUTH_DISCOVERY_UNTRUSTED_ISSUER = (detail?: string) =>
+export const OAUTH_DISCOVERY_UNTRUSTED = (detail?: string) =>
   createError(
-    'oauth/discovery_untrusted_issuer',
-    `The discovery response could not be trusted for this base URL${detail ? `: ${detail}` : ''}`,
-    'Verify the OAuth server at this baseUrl advertises an `issuer` field identical to baseUrl (RFC 8414 §3.3), or pass an explicit authorizationEndpoint to buildAuthorizeUrl() instead of relying on discovery',
+    'oauth/discovery_untrusted',
+    `The issuer's discovery document cannot be trusted${detail ? `: ${detail}` : ''}`,
+    'Pass the exact issuer of your environment (the iss its tokens carry, shown in the dashboard); its discovery document must name the same issuer and https endpoints',
+  );
+
+/** The issuer's discovery document names no endpoint for this request. Nothing was sent. */
+export const OAUTH_ENDPOINT_MISSING = (endpoint: string) =>
+  createError(
+    'oauth/endpoint_missing',
+    `The issuer's discovery document names no ${endpoint}`,
+    'Check that this issuer supports the grant you are using',
   );
 
 export const OAUTH_MISSING_CLIENT_ID = () =>

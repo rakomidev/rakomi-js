@@ -18,6 +18,14 @@ export interface RakomiConfig {
    */
   issuer?: string;
   /**
+   * The audience (`aud`) `verifyToken()` and `middleware()` require, matched exactly. Unset, they
+   * accept Rakomi platform user-flow access tokens (the platform audience). Set it to
+   * the resource identifier of your own API when your tokens are issued for it (RFC 8707, RFC 9068
+   * §4): a token minted for another audience, the platform one included, is then refused with
+   * `token/invalid_audience`.
+   */
+  audience?: string;
+  /**
    * Override where `verifyToken()` fetches the JWKS document from (defaults to the `jwks_uri` in
    * the issuer's discovery document). Rare in production (e.g. a JWKS reverse-proxy). The expected
    * `iss` is unaffected.
@@ -97,7 +105,7 @@ export interface OrgMembership {
  */
 export interface TokenPayload {
   userId: string;
-  /** User email. Absent for M2M tokens (client_credentials flow has no user context). */
+  /** User email. Absent for M2M tokens (client_credentials flow has no user context) and for guest tokens (see `isAnonymous`) until the account is claimed. */
   email?: string;
   tenantId: string;
   /** Session ID. Absent for M2M tokens (client_credentials flow creates no session). */
@@ -157,6 +165,12 @@ export interface TokenPayload {
  * `undefined` is distinct from `false`. The date of birth is NEVER present in the token.
  */
   isMinor?: boolean;
+  /**
+   * `true` for a guest token minted by an anonymous sign-in (`is_anonymous` claim). Such a token has
+   * no `email` until the account is claimed. Absent for every other token; only the boolean `true`
+   * is mapped, any other claim value is ignored.
+   */
+  isAnonymous?: true;
   /**
  * Session lifecycle metadata. Optional for forward-compatibility with M2M tokens
  * (client_credentials flow has no session concept). Always present for user tokens.
@@ -791,14 +805,11 @@ export interface AuthorizeUrlOptions {
   codeChallenge: string;
   state: string;
   scope?: string | string[];
-  baseUrl?: string;
   /**
-   * Full authorization-endpoint URL to navigate the browser to (e.g. resolved via
-   * {@link resolveAuthorizationEndpoint} or OIDC discovery's `authorization_endpoint`). When
-   * supplied, this exact URL is used as the base and `baseUrl`/`/oauth/authorize` is NOT applied.
-   * Omit to keep the previous `${baseUrl}/oauth/authorize` behavior unchanged.
+   * The `authorization_endpoint` of the issuer's discovery document, from
+   * {@link resolveAuthorizationEndpoint}. Required.
    */
-  authorizationEndpoint?: string;
+  authorizationEndpoint: string;
   /**
    * Ask the human for a background-agent grant: adds `offline_access` to the scope and sends
    * `prompt=consent`, so the hosted consent screen asks for this decision on its own. Only a
@@ -921,8 +932,10 @@ export interface OAuthExchangeOptions {
   /** The `maxAge` the authorization request sent; with `nonce`, the ID token's `auth_time` must satisfy it. */
   maxAge?: number;
   /**
-   * The issuer the ID token must name, exactly (https). Required with `nonce`; `RakomiClient` fills it
-   * from its `issuer` config.
+   * The issuer of your environment, exactly (the `iss` its tokens carry, https). Required: the code
+   * is sent to the `token_endpoint` of this issuer's discovery document (fetched from `baseUrl` for a
+   * platform issuer), and with `nonce` the ID token must name it. `RakomiClient` fills it from its
+   * `issuer` config.
    */
   issuer?: string;
   /** JWKS URL for the ID token signature. Default: the `jwks_uri` of the issuer's discovery document. */
@@ -970,6 +983,13 @@ export interface OAuthRefreshOptions {
   clientSecret?: string;
   baseUrl?: string;
   /**
+   * The issuer of your environment, exactly (the `iss` its tokens carry, https). Required: the
+   * token endpoint is the `token_endpoint` of this issuer's discovery document (fetched from
+   * `baseUrl` for a platform issuer), and nothing is sent without it. `RakomiClient` fills it from
+   * its `issuer` config.
+   */
+  issuer?: string;
+  /**
    * Narrow the scope on refresh (RFC 6749 §6). Honoured for a background-agent grant, where it may
    * narrow and never widen; a session refresh keeps its scopes and ignores it.
    */
@@ -997,6 +1017,13 @@ export interface AgentTokenRefreshOptions {
   /** The agent client's secret. Required: a background-agent grant belongs to a confidential client. */
   clientSecret?: string;
   baseUrl?: string;
+  /**
+   * The issuer of your environment, exactly (the `iss` its tokens carry, https). Required: the
+   * token endpoint is the `token_endpoint` of this issuer's discovery document (fetched from
+   * `baseUrl` for a platform issuer), and nothing is sent without it. `RakomiClient` fills it from
+   * its `issuer` config.
+   */
+  issuer?: string;
   /**
    * The {@link DpopSession} passed to `exchangeCode` when the grant was approved. A grant whose code
    * exchange was DPoP-bound is bound to that key (RFC 9449 §5): every renewal then needs a proof from
@@ -1034,6 +1061,13 @@ export interface OAuthRotateOptions {
   /** Required for confidential clients. Omit for public clients (PKCE is sole proof). */
   clientSecret?: string;
   baseUrl?: string;
+  /**
+   * The issuer of your environment, exactly (the `iss` its tokens carry, https). Required: the
+   * token endpoint is the `token_endpoint` of this issuer's discovery document (fetched from
+   * `baseUrl` for a platform issuer), and nothing is sent without it. `RakomiClient` fills it from
+   * its `issuer` config.
+   */
+  issuer?: string;
   /**
    * The bound {@link DpopSession} whose key is being rotated. The SDK builds an
    * OLD-key proof (this session's current prover, proving the right to rotate)

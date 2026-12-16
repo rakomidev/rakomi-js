@@ -72,8 +72,21 @@ export type SwitchOrgResult =
   | { status: 'mfa_required' }
   | { status: 'sso_required' };
 
+/**
+ * The request a token is for, passed to `getToken(request)`: the HTTP method and the full URL. A DPoP-bound
+ * session needs it to build the request's DPoP proof (RFC 9449 §4.2: `htm`, `htu`, `ath`).
+ */
+export interface TokenRequest {
+  method: string;
+  url: string;
+}
+
+/**
+ * `tokenType` is `DPoP` for a DPoP-bound session, else `Bearer`. With a `TokenRequest`, `headers` holds the
+ * `Authorization` header (and, for `DPoP`, the `DPoP` proof header) to send on that request; without one it is empty.
+ */
 export type TokenResult =
-  | { ok: true; token: string; tokenType: 'Bearer'; headers: Record<string, string>; expiresIn: number }
+  | { ok: true; token: string; tokenType: 'Bearer' | 'DPoP'; headers: Record<string, string>; expiresIn: number }
   | { ok: false; error: AuthError };
 
 /**

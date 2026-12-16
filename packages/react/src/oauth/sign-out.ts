@@ -43,8 +43,10 @@ export interface SignOutOptions {
   endBrowserSession?: boolean;
 }
 
-/** The endpoints of the issuer's discovery document sign-out uses. */
+/** The endpoints of the issuer's discovery document the SDK calls. */
 export interface IssuerMetadata {
+  authorizationEndpoint?: string;
+  tokenEndpoint?: string;
   revocationEndpoint?: string;
   endSessionEndpoint?: string;
 }
@@ -110,6 +112,36 @@ export interface IssuerMetadataSource {
   issParameterRequired(): Promise<boolean>;
 }
 
+/** An endpoint of the issuer's discovery document, or why there is none. Never a guessed URL. */
+export type IssuerEndpointResult = { ok: true; url: string } | { ok: false; error: AuthError };
+
+/**
+ * The `authorization_endpoint` or `token_endpoint` of the issuer's discovery document. A document
+ * that cannot be read is `NETWORK_ERROR` (`discovery_unavailable`); one of another issuer or with an
+ * insecure endpoint `INVALID_CONFIG` (`discovery_untrusted`); one without the endpoint
+ * `INVALID_CONFIG` (`authorization_endpoint_missing`, `token_endpoint_missing`).
+ */
+export async function issuerEndpoint(
+  metadata: IssuerMetadataSource,
+  field: 'authorizationEndpoint' | 'tokenEndpoint',
+): Promise<IssuerEndpointResult> {
+  let doc: IssuerMetadata;
+  try {
+    doc = await metadata.get();
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof SignOutAttemptError ? err.authError : { code: 'NETWORK_ERROR', message: 'discovery_unavailable' },
+    };
+  }
+  const url = doc[field];
+  if (url === undefined) {
+    const message = field === 'tokenEndpoint' ? 'token_endpoint_missing' : 'authorization_endpoint_missing';
+    return { ok: false, error: { code: 'INVALID_CONFIG', message } };
+  }
+  return { ok: true, url };
+}
+
 /**
  * The configured issuer's discovery document, tried in the RFC 8414 then the OpenID Connect form.
  * A transport failure or an error status is an outage (retryable); a document that names another
@@ -157,6 +189,8 @@ export function createIssuerMetadataSource(options: {
       const doc = await document();
       const metadata: IssuerMetadata = {};
       for (const [name, field] of [
+        ['authorization_endpoint', 'authorizationEndpoint'],
+        ['token_endpoint', 'tokenEndpoint'],
         ['revocation_endpoint', 'revocationEndpoint'],
         ['end_session_endpoint', 'endSessionEndpoint'],
       ] as const) {
@@ -300,13 +334,23 @@ export async function endServerSession(input: EndServerSessionInput): Promise<Se
   return loggedOut ?? revoked ?? { serverSession: 'none' };
 }
 
+/**
+ * `value` without its trailing `=` padding, by a linear scan: the regex `/=+$/` backtracks in
+ * polynomial time on a long run of `=` followed by another character (js/polynomial-redos).
+ */
+function withoutPadding(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 61) end--;
+  return value.slice(0, end);
+}
+
 /** 32 random bytes, base64url: the `state` of an RP-initiated logout. */
 export function generateLogoutState(): string {
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return withoutPadding(btoa(binary)).replace(/\+/g, '-').replace(/\//g, '_');
 }
 
 /**

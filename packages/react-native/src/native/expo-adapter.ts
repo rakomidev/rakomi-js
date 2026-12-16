@@ -6,6 +6,12 @@
  * - Consumers who never use biometric don't pay the `expo-local-authentication`
  *   cost (lazy-load).
  *
+ * Every optional peer is imported as `try { mod = await import('x'); } catch {}`
+ * and never as `import('x').catch(...)`: the bundler resolves each `import()`
+ * at build time, and Expo's dependency collector treats a missing module as
+ * optional only when the import sits directly in a `try` block. Any other
+ * form fails the app bundle when the peer is not installed.
+ *
  * Hardening:
  * - The returned adapter is `Object.freeze`-able by callers; this module returns
  *   a plain object — `<RakomiProvider>` freezes it on mount.
@@ -68,7 +74,11 @@ function createExpoCrypto(): CryptoProvider {
   let mod: ExpoCryptoModule | null = null;
   async function load(): Promise<ExpoCryptoModule> {
     if (!mod) {
-      mod = (await import('expo-crypto').catch(() => null)) as any;
+      try {
+        mod = (await import('expo-crypto')) as any;
+      } catch {
+        mod = null;
+      }
       if (!mod) {
         throw new Error(
           '@rakomi/react-native: expo-crypto is required for the default adapter. ' +
@@ -117,7 +127,11 @@ function createExpoSecureStore(opts: { tokenCache?: TokenCache }): KeyValueStore
   let mod: ExpoSecureStoreModule | null = null;
   async function load(): Promise<ExpoSecureStoreModule> {
     if (!mod) {
-      mod = (await import('expo-secure-store').catch(() => null)) as any;
+      try {
+        mod = (await import('expo-secure-store')) as any;
+      } catch {
+        mod = null;
+      }
       if (!mod) {
         throw new Error(
           '@rakomi/react-native: expo-secure-store is required for the default adapter. ' +
@@ -182,7 +196,11 @@ function createExpoBrowser(): SystemBrowser {
   let mod: ExpoWebBrowserModule | null = null;
   async function load(): Promise<ExpoWebBrowserModule> {
     if (!mod) {
-      mod = (await import('expo-web-browser').catch(() => null)) as any;
+      try {
+        mod = (await import('expo-web-browser')) as any;
+      } catch {
+        mod = null;
+      }
       if (!mod) {
         throw new Error('@rakomi/react-native: expo-web-browser is required for OAuth flows.');
       }
@@ -214,7 +232,12 @@ function createExpoBrowser(): SystemBrowser {
       }
       if (!httpsCallbackSupported(platform?.OS, platform?.Version)) return false;
       if (platform?.OS !== 'ios' && platform?.OS !== 'macos') return true;
-      const pkg = (await import('expo-web-browser/package.json').catch(() => null)) as any;
+      let pkg: any;
+      try {
+        pkg = await import('expo-web-browser/package.json');
+      } catch {
+        pkg = null;
+      }
       return expoWebBrowserSupportsHttpsCallback(pkg?.version ?? pkg?.default?.version);
     },
     dismissAuthSession: async () => {
@@ -236,7 +259,11 @@ function createExpoDeepLink(): DeepLinkProvider {
   let mod: ExpoLinkingModule | null = null;
   async function load(): Promise<ExpoLinkingModule> {
     if (!mod) {
-      mod = (await import('expo-linking').catch(() => null)) as any;
+      try {
+        mod = (await import('expo-linking')) as any;
+      } catch {
+        mod = null;
+      }
       if (!mod) {
         throw new Error('@rakomi/react-native: expo-linking is required for OAuth deep-link callback.');
       }

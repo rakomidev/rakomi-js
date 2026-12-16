@@ -8,7 +8,7 @@
 import type { HttpClient } from '../types/adapters.js';
 import { passkeyError } from './errors.js';
 import { malformedResponseError } from './errors.js';
-import { passkeyRequest, readJson } from './http.js';
+import { type AuthHeadersProvider, passkeyRequest, readJson } from './http.js';
 import type {
   DeletePasskeyResult,
   ListPasskeysResult,
@@ -23,7 +23,8 @@ interface ManagementBase {
   http: HttpClient;
   baseUrl: string;
   clientId: string;
-  accessToken: string;
+  /** Presents the access token on each request (see {@link AuthHeadersProvider}). */
+  authHeaders: AuthHeadersProvider;
   stepUpToken: string;
   userId: string;
   signal?: AbortSignal;
@@ -47,7 +48,7 @@ export async function listPasskeys(input: ListPasskeysInput): Promise<ListPasske
     url: `${input.baseUrl}/v1/users/${encodeURIComponent(input.userId)}/passkeys`,
     clientId: input.clientId,
     method: 'GET',
-    accessToken: input.accessToken,
+    authHeaders: input.authHeaders,
     stepUpToken: input.stepUpToken,
     surface: 'management',
     signal: input.signal,
@@ -79,7 +80,7 @@ export async function renamePasskey(input: RenamePasskeyInput): Promise<PasskeyS
     url: `${input.baseUrl}/v1/users/${encodeURIComponent(input.userId)}/passkeys/${encodeURIComponent(input.passkeyId)}`,
     clientId: input.clientId,
     method: 'PATCH',
-    accessToken: input.accessToken,
+    authHeaders: input.authHeaders,
     stepUpToken: input.stepUpToken,
     surface: 'management',
     signal: input.signal,
@@ -107,7 +108,7 @@ export async function deletePasskey(input: DeletePasskeyInput): Promise<DeletePa
     url: `${input.baseUrl}/v1/users/${encodeURIComponent(input.userId)}/passkeys/${encodeURIComponent(input.passkeyId)}`,
     clientId: input.clientId,
     method: 'DELETE',
-    accessToken: input.accessToken,
+    authHeaders: input.authHeaders,
     stepUpToken: input.stepUpToken,
     surface: 'management',
     signal: input.signal,

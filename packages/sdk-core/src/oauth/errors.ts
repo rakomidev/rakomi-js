@@ -81,8 +81,8 @@ export function parseTokenEndpointError(
 }
 
 /** Create a transient refresh AuthError for a failure with no HTTP response (fetch failure, timeout). */
-export function networkError(message: string): AuthError {
-  return { code: 'REFRESH_FAILED', reason: 'network', message };
+export function networkError(message: string, requestNotSent = false): AuthError {
+  return { code: 'REFRESH_FAILED', reason: 'network', message, ...(requestNotSent && { requestNotSent: true }) };
 }
 
 /**

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { buildDpopProof, canonicalizeHtu, type DpopKeyPair } from './dpop.js';
-import { CliError, EXIT } from './errors.js';
+import { CliError, EXIT, isRequestNotSent, TransportError, UnreadableSuccessError } from './errors.js';
 
 export type FetchLike = (url: string, init: RequestInit & { signal: AbortSignal }) => Promise<Response>;
 
@@ -238,21 +238,28 @@ async function performOnce<T>(deps: HttpDeps, req: HttpRequest, dpopNonce?: stri
         signal: controller.signal,
         ...(req.noRedirects === true ? { redirect: 'error' as const } : {}),
       });
-    } catch {
+    } catch (err) {
       if (controller.signal.aborted) {
-        throw new CliError('Request timed out talking to the Rakomi API.', EXIT.FAIL);
+        throw new TransportError('Request timed out talking to the Rakomi API.', false);
       }
-      throw new CliError('Could not reach the Rakomi API. Check your network connection.', EXIT.FAIL);
+      throw new TransportError('Could not reach the Rakomi API. Check your network connection.', isRequestNotSent(err));
     }
 
-    const text = await res.text();
+    const success = res.status >= 200 && res.status < 300;
+    let text: string;
+    try {
+      text = await res.text();
+    } catch {
+      if (!success) return { status: res.status, body: {} as T, headers: res.headers };
+      throw new UnreadableSuccessError();
+    }
     let parsed: unknown = {};
     if (text.length > 0) {
       try {
         parsed = JSON.parse(text);
       } catch {
-        if (res.status < 200 || res.status >= 300) return { status: res.status, body: {} as T, headers: res.headers };
-        throw new CliError('The Rakomi API returned a response the CLI could not understand.', EXIT.FAIL);
+        if (!success) return { status: res.status, body: {} as T, headers: res.headers };
+        throw new UnreadableSuccessError();
       }
     }
     return { status: res.status, body: parsed as T, headers: res.headers };

@@ -18,6 +18,7 @@ import { CredentialsClient } from './credentials.js';
 import { resolveAuthorizationEndpoint as resolveAuthorizationEndpointImpl } from './discovery.js';
 import {
   CONFIG_INVALID_BASE_URL,
+  CONFIG_INVALID_OPTION,
   CONFIG_INVALID_URL,
   CONFIG_MISSING_API_KEY,
   CONFIG_MISSING_ISSUER,
@@ -89,6 +90,7 @@ export class RakomiClient {
   private readonly baseUrl: string;
   private readonly jwksUrl?: string;
   private readonly issuer: string | undefined;
+  private readonly audience: string | undefined;
   private readonly clockTolerance: number;
   private readonly environment?: SdkEnvironment;
   private readonly webhookSecret?: string;
@@ -165,6 +167,13 @@ export class RakomiClient {
       this.issuer = config.issuer;
     }
 
+    if (config.audience !== undefined) {
+      if (typeof config.audience !== 'string' || config.audience.length === 0) {
+        throw new RakomiError(CONFIG_INVALID_OPTION('audience'));
+      }
+      this.audience = config.audience;
+    }
+
     this.clockTolerance = clampTolerance(config.clockTolerance, DEFAULT_CLOCK_TOLERANCE, MAX_CLOCK_TOLERANCE);
 
     this.environment = config.environment;
@@ -193,6 +202,8 @@ export class RakomiClient {
   /**
    * Verify a Rakomi access token offline (JWKS-cached signature and claim checks).
    *
+   * Checks `aud` against `audience` from the client config (default: the platform audience).
+   *
    * Needs `issuer` in the client config: without it the result is `config/missing_issuer`, and no
    * token is accepted. There is no default issuer.
    *
@@ -218,7 +229,7 @@ export class RakomiClient {
     }
 
     const sdkEnv = this.apiKey.startsWith('akm_test_') || this.apiKey.startsWith('akp_test_') ? 'test' : 'live';
-    return verifyToken<T>(token, this.jwksCache, this.clockTolerance, this.issuer, sdkEnv, options?.dpop);
+    return verifyToken<T>(token, this.jwksCache, this.clockTolerance, this.issuer, sdkEnv, options?.dpop, this.audience);
   }
 
   async verifyWebhook<T = WebhookEvent>(
@@ -258,22 +269,16 @@ export class RakomiClient {
     if (!clientId) {
       throw new RakomiError(OAUTH_MISSING_CLIENT_ID());
     }
-    return buildAuthorizeUrlImpl({
-      ...options,
-      clientId,
-      baseUrl: options.baseUrl ?? this.baseUrl,
-    });
+    return buildAuthorizeUrlImpl({ ...options, clientId });
   }
 
   /**
-   * Resolve the REAL hosted-login `authorization_endpoint` for this client's `baseUrl` — pass
-   * the result as {@link AuthorizeUrlOptions.authorizationEndpoint} to {@link buildAuthorizeUrl}
-   * before redirecting a browser. Never throws — returns {@link VerifyResult}.
+   * The `authorization_endpoint` of this client's `issuer`, from its discovery document (fetched
+   * from `baseUrl` for a platform issuer) — pass it as {@link AuthorizeUrlOptions.authorizationEndpoint}
+   * to {@link buildAuthorizeUrl}. Never throws; `config/missing_issuer` without an `issuer`.
    */
-  resolveAuthorizationEndpoint(
-    options: { baseUrl?: string; ttlMs?: number; now?: () => number; fetchImpl?: typeof fetch } = {},
-  ): Promise<VerifyResult<string>> {
-    return resolveAuthorizationEndpointImpl(options.baseUrl ?? this.baseUrl, options);
+  resolveAuthorizationEndpoint(): Promise<VerifyResult<string>> {
+    return resolveAuthorizationEndpointImpl(this.issuer ?? '', { baseUrl: this.baseUrl });
   }
 
   async exchangeCode(
@@ -292,11 +297,13 @@ export class RakomiClient {
   async refreshToken(
     options: Omit<OAuthRefreshOptions, 'clientId' | 'clientSecret'> & { clientId?: string; clientSecret?: string },
   ): Promise<VerifyResult<OAuthTokenResponse>> {
+    const issuer = options.issuer ?? this.issuer;
     return refreshTokenImpl({
       ...options,
       clientId: options.clientId ?? this.clientId,
       clientSecret: options.clientSecret ?? this.clientSecret,
       baseUrl: options.baseUrl ?? this.baseUrl,
+      ...(issuer !== undefined ? { issuer } : {}),
     });
   }
 
@@ -307,11 +314,13 @@ export class RakomiClient {
   async refreshAgentToken(
     options: Omit<AgentTokenRefreshOptions, 'clientId' | 'clientSecret'> & { clientId?: string; clientSecret?: string },
   ): Promise<VerifyResult<AgentTokenRefreshResult>> {
+    const issuer = options.issuer ?? this.issuer;
     return refreshAgentTokenImpl({
       ...options,
       clientId: options.clientId ?? this.clientId,
       clientSecret: options.clientSecret ?? this.clientSecret,
       baseUrl: options.baseUrl ?? this.baseUrl,
+      ...(issuer !== undefined ? { issuer } : {}),
     });
   }
 
@@ -334,7 +343,7 @@ export class RakomiClient {
         throw new RakomiError(OAUTH_MISSING_CLIENT_ID());
       }
       return exchangeTokenOrThrowImpl(
-        { baseUrl: this.baseUrl, clientId: this.clientId, clientSecret: this.clientSecret },
+        { baseUrl: this.baseUrl, issuer: this.issuer, clientId: this.clientId, clientSecret: this.clientSecret },
         options,
       );
     },
@@ -343,7 +352,7 @@ export class RakomiClient {
         return { ok: false, error: OAUTH_MISSING_CLIENT_ID() };
       }
       return exchangeTokenViaApiImpl(
-        { baseUrl: this.baseUrl, clientId: this.clientId, clientSecret: this.clientSecret },
+        { baseUrl: this.baseUrl, issuer: this.issuer, clientId: this.clientId, clientSecret: this.clientSecret },
         options,
       );
     },
@@ -353,8 +362,10 @@ export class RakomiClient {
  * OIDC CIBA Core 1.0 (asynchronous user consent) resource.
  *
  * Three operations:
- * - `initiate(options)` → POST /oauth/bc-authorize.
- * - `poll(authReqId)` → POST /oauth/token grant=ciba.
+ * - `initiate(options)` → POST to the issuer's `backchannel_authentication_endpoint`.
+ * - `poll(authReqId)` → POST to the issuer's `token_endpoint`, grant=ciba.
+ *
+ * Both endpoints come from the discovery document of the client's `issuer` (required).
  * - `awaitDecision(opts)` → poll-loop until decision / abort.
  *
  * The SDK client MUST be constructed with `clientId` + `clientSecret`
@@ -369,7 +380,7 @@ export class RakomiClient {
         return { ok: false, error: OAUTH_MISSING_CLIENT_ID() };
       }
       return initiateCibaImpl(
-        { baseUrl: this.baseUrl, clientId: this.clientId, clientSecret: this.clientSecret },
+        { baseUrl: this.baseUrl, issuer: this.issuer, clientId: this.clientId, clientSecret: this.clientSecret },
         options,
       );
     },
@@ -378,7 +389,7 @@ export class RakomiClient {
         return { ok: false, error: OAUTH_MISSING_CLIENT_ID() };
       }
       return pollCibaImpl(
-        { baseUrl: this.baseUrl, clientId: this.clientId, clientSecret: this.clientSecret },
+        { baseUrl: this.baseUrl, issuer: this.issuer, clientId: this.clientId, clientSecret: this.clientSecret },
         authReqId,
       );
     },
@@ -387,7 +398,7 @@ export class RakomiClient {
         throw new RakomiError(OAUTH_MISSING_CLIENT_ID());
       }
       return awaitCibaDecisionImpl(
-        { baseUrl: this.baseUrl, clientId: this.clientId, clientSecret: this.clientSecret },
+        { baseUrl: this.baseUrl, issuer: this.issuer, clientId: this.clientId, clientSecret: this.clientSecret },
         options,
       );
     },

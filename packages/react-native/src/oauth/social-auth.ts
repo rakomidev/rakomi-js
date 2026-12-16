@@ -30,8 +30,15 @@ import {
   redirectUriShapeError,
 } from '@rakomi/sdk-core';
 
-import type { DpopSession } from '../internal/dpop-session.js';
+import { withDpopNonceRetry } from '../internal/dpop-http.js';
+import type { DpopSession, IssuanceHandle } from '../internal/dpop-session.js';
 import { isHttpsOrLocalhost } from '../internal/https-endpoint.js';
+import {
+  discoveredEndpoint,
+  DISCOVERY_UNAVAILABLE,
+  type DiscoveryEndpointName,
+  readDiscoveryDocument,
+} from '../internal/issuer-discovery.js';
 import { isHttpsRedirect } from '../native/https-callback.js';
 import type { NativeAuthAdapter } from '../native/types.js';
 import { nativeRedirectUriError, redirectMatches } from './native-redirect.js';
@@ -39,13 +46,21 @@ import { nativeRedirectUriError, redirectMatches } from './native-redirect.js';
 export interface StartSocialSignInInput {
   adapter: NativeAuthAdapter;
   http: HttpClient;
-  authorizationEndpoint: string;
   /**
-   * The token endpoint. An absolute URL must be https (plain http only on `localhost` /
-   * `127.0.0.1`); a relative one is resolved by `http` against its base URL. With `maxAge` it must
-   * be absolute, because the `auth_time` check reads the ID token from its response.
+   * The authorization endpoint to open. Default: the `authorization_endpoint` of the issuer's
+   * discovery document (`expectedIssuer`); never built from the API base URL. When the document
+   * cannot be read or trusted, or names none, the sign-in fails before the browser opens.
    */
-  tokenEndpoint: string;
+  authorizationEndpoint?: string;
+  /**
+   * The token endpoint. Default: the `token_endpoint` of the issuer's discovery document, which is
+   * read before the browser opens (a document that cannot be read or trusted fails the sign-in and
+   * nothing is sent to a token endpoint). An explicit absolute URL must be https (plain http only
+   * on `localhost` / `127.0.0.1`); a relative one is resolved by `http` against its base URL. With
+   * `maxAge` it must be absolute, because the `auth_time` check reads the ID token from its
+   * response.
+   */
+  tokenEndpoint?: string;
   clientId: string;
   redirectUri: string;
   /**
@@ -155,15 +170,38 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
   }
 
   try {
-    buildAuthorizationUrl(authorizationUrlInput(input, 'state', 'challenge'));
+    buildAuthorizationUrl(authorizationUrlInput(input, input.authorizationEndpoint ?? PLACEHOLDER_AUTHORIZATION_ENDPOINT, 'state', 'challenge'));
   } catch (e) {
     if (!(e instanceof InvalidAuthorizationParameterError)) throw e;
     return { ok: false, error: { code: 'INVALID_CONFIG', message: e.message } };
   }
 
-  const tokenEndpointError = tokenEndpointConfigError(input.tokenEndpoint, input.maxAge != null);
-  if (tokenEndpointError !== undefined) {
-    return { ok: false, error: { code: 'INVALID_CONFIG', message: tokenEndpointError } };
+  if (input.tokenEndpoint !== undefined) {
+    const tokenEndpointError = tokenEndpointConfigError(input.tokenEndpoint, input.maxAge != null);
+    if (tokenEndpointError !== undefined) {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: tokenEndpointError } };
+    }
+  }
+
+  const issuerMetadata = readIssuerMetadata(http, input.expectedIssuer, input.tokenEndpoint);
+  let authorizationEndpoint = input.authorizationEndpoint;
+  let tokenEndpoint = input.tokenEndpoint;
+  if (authorizationEndpoint === undefined || tokenEndpoint === undefined) {
+    const discovered = (await issuerMetadata).endpoints;
+    if (authorizationEndpoint === undefined) {
+      if ('error' in discovered.authorization) return { ok: false, error: discovered.authorization.error };
+      authorizationEndpoint = discovered.authorization.endpoint;
+    }
+    if (tokenEndpoint === undefined) {
+      if ('error' in discovered.token) return { ok: false, error: discovered.token.error };
+      tokenEndpoint = discovered.token.endpoint;
+    }
+    try {
+      buildAuthorizationUrl(authorizationUrlInput(input, authorizationEndpoint, 'state', 'challenge'));
+    } catch (e) {
+      if (!(e instanceof InvalidAuthorizationParameterError)) throw e;
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: e.message } };
+    }
   }
 
   const pkce = await generatePkce(adapter.crypto);
@@ -174,16 +212,18 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
   const pkceRecord = JSON.stringify({ codeVerifier: pkce.codeVerifier });
   await adapter.storage.setItem(PKCE_STORAGE_KEY, pkceRecord, { keychainAccessible: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY' });
 
-  const authUrl = buildAuthorizationUrl(authorizationUrlInput(input, state.state, pkce.codeChallenge, nonce));
-
-  const issuerMetadata = readIssuerMetadata(http, input.expectedIssuer, input.tokenEndpoint);
+  const authUrl = buildAuthorizationUrl(authorizationUrlInput(input, authorizationEndpoint, state.state, pkce.codeChallenge, nonce));
 
   const result = await adapter.browser.openAuthSession(authUrl, input.redirectUri, {
     preferEphemeralSession: input.preferEphemeralSession ?? true,
   });
 
-  if (result.type !== 'success') {
+  const discardFlow = async (): Promise<void> => {
     await adapter.storage.removeItem(PKCE_STORAGE_KEY).catch(() => undefined);
+    await adapter.storage.removeItem(state.storageKey).catch(() => undefined);
+  };
+  if (result.type !== 'success') {
+    await discardFlow();
     if (result.type === 'cancel') {
       return { ok: false, error: { code: 'OAUTH_CALLBACK_ERROR', oauthError: 'oauth_user_cancelled', description: 'User cancelled the sign-in flow' } };
     }
@@ -199,7 +239,7 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
   const url = result.url;
   const parsed = parseCallback(url, input.redirectUri, input.expectedIssuer, (await issuerMetadata).issRequired);
   if (parsed.ok === false) {
-    await adapter.storage.removeItem(PKCE_STORAGE_KEY).catch(() => undefined);
+    await discardFlow();
     return { ok: false, error: parsed.error };
   }
 
@@ -237,7 +277,7 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
   let dpopProof: string | undefined;
   if (input.dpopSession) {
     try {
-      dpopProof = await input.dpopSession.resolveProof('POST', input.tokenEndpoint);
+      dpopProof = await input.dpopSession.resolveProof('POST', tokenEndpoint);
     } catch (e) {
       return {
         ok: false,
@@ -250,8 +290,8 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
   }
 
   const exchange = await exchangeAuthCode({
-    http,
-    tokenEndpoint: input.tokenEndpoint,
+    http: input.dpopSession ? withDpopNonceRetry(http, input.dpopSession) : http,
+    tokenEndpoint,
     code: parsed.code,
     codeVerifier,
     redirectUri: input.redirectUri,
@@ -268,8 +308,10 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
     return revocationError === undefined ? { ok: false, error: exchange.error } : { ok: false, error: exchange.error, revocationError };
   }
 
+  let issuance: IssuanceHandle | undefined;
   if (input.dpopSession) {
-    await input.dpopSession.observeTokenType(exchange.tokens.token_type, dpopProof !== undefined);
+    issuance = input.dpopSession.beginIssuance();
+    await input.dpopSession.observeIssuance(issuance, exchange.tokens.access_token, exchange.tokens.token_type, dpopProof !== undefined);
   }
 
   if (nonce !== undefined || input.maxAge != null) {
@@ -287,6 +329,7 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
               : authTimeMaxAgeFailure(payload['auth_time'], input.maxAge, Math.floor(Date.now() / 1000), AUTH_TIME_CLOCK_TOLERANCE_SECONDS);
     if (failure !== undefined) {
       const error: AuthError = { code: 'SIGN_IN_FAILED', message: `id_token_${failure}` };
+      if (input.dpopSession && issuance) input.dpopSession.rollbackIssuance(issuance);
       const revocationError = await revokeIssuedToken(http, (await issuerMetadata).revocation, exchange.tokens, input.clientId);
       return revocationError === undefined ? { ok: false, error } : { ok: false, error, revocationError };
     }
@@ -326,25 +369,37 @@ interface IssuerMetadata {
    * is none to use.
    */
   revocation: { endpoint: string } | { error: AuthError };
+  /**
+   * The `authorization_endpoint` and `token_endpoint` of the document, or why there is none to use
+   * (the document cannot be read or trusted, or names none).
+   */
+  endpoints: {
+    authorization: { endpoint: string } | { error: AuthError };
+    token: { endpoint: string } | { error: AuthError };
+  };
 }
 
-const DISCOVERY_UNAVAILABLE: AuthError = { code: 'NETWORK_ERROR', message: 'discovery_unavailable' };
-const DISCOVERY_UNTRUSTED: AuthError = { code: 'INVALID_CONFIG', message: 'discovery_untrusted' };
+/** The endpoints the sign-in sends a browser or a code to: a document naming one insecurely is refused whole. */
+const SIGN_IN_ENDPOINT_FIELDS: readonly DiscoveryEndpointName[] = ['authorization_endpoint', 'token_endpoint'];
 
 /** Whether `scope` asks for an ID token (`openid`). */
 function scopeHasOpenid(scope: string | undefined): boolean {
   return (scope ?? '').split(/\s+/).includes('openid');
 }
 
+/** Stands in for a discovered authorization endpoint while the request's parameters are checked. */
+const PLACEHOLDER_AUTHORIZATION_ENDPOINT = 'https://issuer.invalid/authorize';
+
 function authorizationUrlInput(
   input: StartSocialSignInInput,
+  authorizationEndpoint: string,
   state: string,
   codeChallenge: string,
   nonce?: string,
 ): BuildAuthorizationUrlInput {
   return {
     ...(nonce !== undefined ? { nonce } : {}),
-    authorizationEndpoint: input.authorizationEndpoint,
+    authorizationEndpoint,
     clientId: input.clientId,
     redirectUri: input.redirectUri,
     state,
@@ -370,43 +425,41 @@ function tokenEndpointConfigError(tokenEndpoint: string, maxAgeRequested: boolea
  * Reads the issuer's discovery document (RFC 8414, then OpenID Connect form). A callback without
  * `iss` is refused (RFC 9207) when it announces `authorization_response_iss_parameter_supported`;
  * a document that cannot be read or that names another issuer fails closed (`issRequired: true`),
- * as in the Swift and Flutter SDKs. A `revocation_endpoint` that is not https (plain http only on
- * localhost; the rule sign-out applies) is never sent a token, and changes nothing else: the
- * document's own `iss` announcement still decides. A platform-family issuer's document is read from the deployment
- * the token endpoint belongs to (a relative token endpoint is resolved by `http` against its base
- * URL). Never rejects.
+ * as in the Swift and Flutter SDKs. Its `authorization_endpoint` and `token_endpoint` must be https
+ * (plain http only on localhost) or the whole document is refused. A `revocation_endpoint` that is
+ * not https (the rule sign-out applies) is never sent a token, and changes nothing else: the
+ * document's own `iss` announcement still decides. A platform-family issuer's document is read from
+ * the deployment the token endpoint belongs to (a relative token endpoint, or none, is resolved by
+ * `http` against its base URL). Never rejects.
  */
-async function readIssuerMetadata(http: HttpClient, expectedIssuer: string, tokenEndpoint: string): Promise<IssuerMetadata> {
+async function readIssuerMetadata(http: HttpClient, expectedIssuer: string, tokenEndpoint: string | undefined): Promise<IssuerMetadata> {
+  const failed = (error: AuthError): IssuerMetadata => ({
+    issRequired: true,
+    revocation: { error },
+    endpoints: { authorization: { error }, token: { error } },
+  });
   let urls: string[];
   try {
     urls = discoveryUrlsFor(expectedIssuer, tokenEndpoint);
   } catch {
-    return { issRequired: true, revocation: { error: DISCOVERY_UNAVAILABLE } };
+    return failed(DISCOVERY_UNAVAILABLE);
   }
-  for (const url of urls) {
-    let response: Response;
-    try {
-      response = await http.fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
-    } catch {
-      continue;
-    }
-    if (response.status === 404) continue;
-    if (!response.ok) return { issRequired: true, revocation: { error: DISCOVERY_UNAVAILABLE } };
-    const doc = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-    if (typeof doc?.['issuer'] !== 'string' || !sameIssuer(doc['issuer'], expectedIssuer)) {
-      return { issRequired: true, revocation: { error: DISCOVERY_UNTRUSTED } };
-    }
-    const issRequired = doc['authorization_response_iss_parameter_supported'] === true;
-    const revocation = doc['revocation_endpoint'];
-    if (revocation === undefined || revocation === null) {
-      return { issRequired, revocation: { error: { code: 'INVALID_CONFIG', message: 'revocation_endpoint_missing' } } };
-    }
-    if (!isHttpsOrLocalhost(revocation)) {
-      return { issRequired, revocation: { error: { code: 'INVALID_CONFIG', message: 'revocation_endpoint_insecure' } } };
-    }
-    return { issRequired, revocation: { endpoint: revocation } };
+  const read = await readDiscoveryDocument(http, expectedIssuer, urls, SIGN_IN_ENDPOINT_FIELDS);
+  if (!read.ok) return failed(read.error);
+  const doc = read.doc;
+  const issRequired = doc['authorization_response_iss_parameter_supported'] === true;
+  const endpoints = {
+    authorization: discoveredEndpoint(doc, 'authorization_endpoint'),
+    token: discoveredEndpoint(doc, 'token_endpoint'),
+  };
+  const revocation = doc['revocation_endpoint'];
+  if (revocation === undefined || revocation === null) {
+    return { issRequired, endpoints, revocation: { error: { code: 'INVALID_CONFIG', message: 'revocation_endpoint_missing' } } };
   }
-  return { issRequired: true, revocation: { error: DISCOVERY_UNAVAILABLE } };
+  if (!isHttpsOrLocalhost(revocation)) {
+    return { issRequired, endpoints, revocation: { error: { code: 'INVALID_CONFIG', message: 'revocation_endpoint_insecure' } } };
+  }
+  return { issRequired, endpoints, revocation: { endpoint: revocation } };
 }
 
 /**
@@ -449,8 +502,8 @@ async function revokeToken(
   }
 }
 
-function discoveryUrlsFor(issuer: string, tokenEndpoint: string): string[] {
-  if (/^https?:\/\//i.test(tokenEndpoint)) {
+function discoveryUrlsFor(issuer: string, tokenEndpoint: string | undefined): string[] {
+  if (tokenEndpoint !== undefined && /^https?:\/\//i.test(tokenEndpoint)) {
     return issuerDiscoveryUrls(issuer, discoveryOriginFor(issuer, new URL(tokenEndpoint).origin));
   }
   const urls = issuerDiscoveryUrls(issuer);

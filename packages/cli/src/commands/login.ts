@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { type AuthorizationServer, callbackIssRefusal, discoverAuthorizationServer } from '../authorization-response-iss.js';
+import { type AuthorizationServer, callbackIssRefusal, discoverAuthorizationServer, shown } from '../authorization-response-iss.js';
 import type { BrowserOpener } from '../browser.js';
 import { type CiOidcEnv, resolveCiOidcToken } from '../ci-oidc-token.js';
 import { generateEphemeralDpopKey } from '../dpop.js';
@@ -32,6 +32,7 @@ import { loginWithDeviceGrant } from '../oauth-device.js';
 import { exchangeOidcSubjectToken } from '../oidc-federation-login.js';
 import { generatePkcePair } from '../pkce.js';
 import type { KeyStore, SessionStore, StoredSession } from '../session.js';
+import { resolveTenantSignInIssuer } from '../tenant-sign-in-issuer.js';
 
 /** The scope `login` requests — profile identity + the scopes later commands need (device-grant AND
  * loopback share it). `clients:read`/`elevation:request` (cli-bearer-client-read-and-owner-token-
@@ -190,7 +191,8 @@ export async function runLogin(deps: LoginDeps): Promise<void> {
 
   if (deps.noBrowser && resolveIssuer(deps) !== undefined) {
     throw new CliError(
-      'rakomi login --no-browser signs in at the API URL\'s own issuer; --issuer / RAKOMI_ISSUER applies to the browser sign-in only. Omit one of them.',
+      'rakomi login without a browser (--no-browser, --yes or a CI environment) signs in with the device code at the API URL\'s own ' +
+        'issuer; --issuer / RAKOMI_ISSUER applies to the browser sign-in only. Omit one of them.',
       EXIT.FAIL,
     );
   }
@@ -247,7 +249,10 @@ async function runLoopbackLogin(
   tokens: { access_token: string; refresh_token?: string; token_type: string; expires_in: number };
   server: AuthorizationServer;
 }> {
-  const server = await discoverAuthorizationServer(deps, apiUrl, resolveIssuer(deps));
+  const namedIssuer = resolveIssuer(deps);
+  const tenantIssuer = namedIssuer === undefined && tenantId !== undefined;
+  const issuer = namedIssuer ?? (tenantId !== undefined ? await resolveTenantSignInIssuer(deps, apiUrl, tenantId) : undefined);
+  const server = await discoverAuthorizationServer(deps, apiUrl, issuer);
   const listener = await deps.startLoopback();
   try {
     const pkce = generatePkcePair();
@@ -266,7 +271,13 @@ async function runLoopbackLogin(
     const callback = await listener.waitForCallback(LOOPBACK_TIMEOUT_MS, pkce.state);
     const issRefusal = callbackIssRefusal(server, callback.iss);
     if (issRefusal !== undefined) {
-      throw new CliError(`Sign-in callback refused (${issRefusal}).`, EXIT.FAIL);
+      const hint =
+        tenantIssuer && tenantId !== undefined && callback.state === pkce.state && callback.iss.length === 1
+          ? ` The API URL names ${shown(server.issuer)} as the issuer of tenant ${shown(tenantId)} (its Live environment); ` +
+            "a sign-in of a user in another environment of that tenant is answered by that environment's issuer. If you have " +
+            "verified that the issuer received belongs to your tenant's environment, sign in again and pass it with --issuer."
+          : '';
+      throw new CliError(`Sign-in callback refused (${issRefusal}).${hint}`, EXIT.FAIL);
     }
     if (callback.state !== pkce.state) {
       throw new CliError('Sign-in callback refused: its state is missing or does not match this sign-in.', EXIT.FAIL);
@@ -302,7 +313,7 @@ async function runLoopbackLogin(
 }
 
 /** The issuer named for this sign-in (`--issuer`, else `RAKOMI_ISSUER`), or `undefined` for the API URL's own. */
-function resolveIssuer(deps: LoginDeps): string | undefined {
+function resolveIssuer(deps: { readonly env: CliEnv; readonly explicitIssuer?: string }): string | undefined {
   const issuer = deps.explicitIssuer ?? deps.env.RAKOMI_ISSUER;
   return issuer === undefined || issuer === '' ? undefined : issuer;
 }
@@ -352,6 +363,8 @@ export interface LoginCiDeps extends HttpDeps {
   /** `rakomi login --ci --tenant-id <uuid>` — REQUIRED (see {@link requireCiTenantId}); typed optional
    * only because it comes straight from argv. There is no `RAKOMI_PLATFORM_TENANT_ID` fallback. */
   readonly explicitTenantId?: string;
+  /** `--issuer <url>`, refused here like `RAKOMI_ISSUER`: the exchange is the API URL's own. */
+  readonly explicitIssuer?: string;
 }
 
 /**
@@ -385,6 +398,12 @@ export interface LoginCiDeps extends HttpDeps {
  * decides whether a token is minted.
  */
 export async function runLoginCi(deps: LoginCiDeps): Promise<void> {
+  if (resolveIssuer(deps) !== undefined) {
+    throw new CliError(
+      'rakomi login --ci exchanges the CI identity token at the API URL; --issuer / RAKOMI_ISSUER applies to the browser sign-in only. Omit one of them.',
+      EXIT.FAIL,
+    );
+  }
   const apiUrl = apiBaseUrl(deps.env);
   const tenantId = requireCiTenantId(deps.explicitTenantId, 'rakomi login --ci');
 

@@ -148,6 +148,8 @@ export interface VerifyMagicLinkInput {
    * `true` to switch accounts; without it, or on `false`, the link is refused.
    */
   confirmAccountSwitch?: (to: UserResource) => boolean | Promise<boolean>;
+  /** Presents the access token on the logout of a session the link produced and the SDK refuses (see {@link TokenPresenter}). */
+  presentToken: TokenPresenter;
 }
 
 function magicLinkRefused(
@@ -196,12 +198,32 @@ async function magicLinkAccountRefusal(input: {
   return null;
 }
 
-/** Ends a first-party session the SDK refused to keep (`POST /v1/auth/logout`); best effort. */
-async function endRefusedSession(http: HttpClient, baseUrl: string, accessToken: string): Promise<void> {
+/**
+ * Builds the headers that present `accessToken` on ONE request: `Authorization`, and for a DPoP-bound
+ * token the `DPoP` proof for exactly this `method` and `url` with the token's `ath` (RFC 9449 section 4.2).
+ * A Bearer app returns `{ Authorization: 'Bearer <token>' }`. It rejects when the headers cannot be
+ * built; the request is then not sent.
+ */
+export type TokenPresenter = (accessToken: string, method: string, url: string) => Promise<Record<string, string>>;
+
+/**
+ * Ends a first-party session the SDK refused to keep (`POST /v1/auth/logout`); best effort. Returns the
+ * reason when the request was NOT sent because its headers could not be built (a bound token is never
+ * sent as Bearer); a request that was sent and failed is not reported, as before.
+ */
+export async function endRefusedSession(http: HttpClient, baseUrl: string, accessToken: string, presentToken: TokenPresenter): Promise<string | undefined> {
+  const url = `${baseUrl}/v1/auth/logout`;
+  let headers: Record<string, string>;
   try {
-    await http.fetch(`${baseUrl}/v1/auth/logout`, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}` } });
+    headers = await presentToken(accessToken, 'POST', url);
+  } catch (err) {
+    return err instanceof Error ? err.message : 'the logout could not be authorized';
+  }
+  try {
+    await http.fetch(url, { method: 'POST', headers });
   } catch {
   }
+  return undefined;
 }
 
 /**
@@ -211,6 +233,8 @@ async function endRefusedSession(http: HttpClient, baseUrl: string, accessToken:
  */
 export interface MagicLinkSessionCheck {
   baseUrl: string;
+  /** Presents the refused session's access token on its logout (see {@link TokenPresenter}). */
+  presentToken: TokenPresenter;
   pending: MagicLinkPendingRequest;
   signedInUserId?: string | null;
   confirmAccountSwitch?: (to: UserResource) => boolean | Promise<boolean>;
@@ -232,8 +256,11 @@ export async function checkMagicLinkSession(
     signedInUserId: check.signedInUserId,
     confirmAccountSwitch: check.confirmAccountSwitch,
   });
-  if (refusal) await endRefusedSession(http, check.baseUrl, accessToken);
-  return refusal;
+  if (!refusal) return null;
+  const notEnded = await endRefusedSession(http, check.baseUrl, accessToken, check.presentToken);
+  return notEnded === undefined || refusal.error.code !== 'MAGIC_LINK_REFUSED'
+    ? refusal
+    : { ok: false, error: { ...refusal.error, sessionNotEnded: notEnded } };
 }
 
 /**
@@ -273,6 +300,7 @@ export async function verifyMagicLink(input: VerifyMagicLinkInput): Promise<Veri
   if (result.ok && 'tokens' in result) {
     const refusal = await checkMagicLinkSession(input.http, result.tokens.access_token, {
       baseUrl: input.baseUrl,
+      presentToken: input.presentToken,
       pending,
       signedInUserId: input.signedInUserId,
       confirmAccountSwitch: input.confirmAccountSwitch,

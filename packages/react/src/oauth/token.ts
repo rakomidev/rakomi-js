@@ -7,6 +7,8 @@
  */
 
 import {
+  browserOfflineBeforeSend,
+  isRequestNeverSent,
   isSettledRefreshResult,
   parseRetryAfterMs,
   refreshErrorCodeOf,
@@ -46,9 +48,9 @@ export async function exchangeCode(options: {
   codeVerifier: string;
   redirectUri: string;
   clientId: string;
-  baseUrl?: string;
+  /** The `token_endpoint` of the issuer's discovery document. */
+  tokenEndpoint: string;
 }): Promise<TokenResult> {
-  const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
   const body = new URLSearchParams({
     grant_type: 'authorization_code',
     code: options.code,
@@ -57,7 +59,10 @@ export async function exchangeCode(options: {
     code_verifier: options.codeVerifier,
   });
 
-  return tokenRequest(baseUrl, body, 'exchange');
+  return tokenRequest(
+    { url: options.tokenEndpoint, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body },
+    'exchange',
+  );
 }
 
 /**
@@ -76,6 +81,11 @@ export async function refreshToken(options: {
   clientId: string;
   baseUrl?: string;
   /**
+   * The `token_endpoint` of the issuer's discovery document, where a client session refreshes.
+   * Without it a client session's refresh is refused as `token_endpoint_missing` and nothing is sent.
+   */
+  tokenEndpoint?: string;
+  /**
    * A first-party session (a direct, anonymous, magic-link, code or passkey sign-in): it refreshes at
    * `POST /v1/auth/refresh` (JSON body, the client id as `X-API-Key`), because the token endpoint
    * answers a session bound to no OAuth client `invalid_grant`. Same contract as the native SDKs.
@@ -83,6 +93,9 @@ export async function refreshToken(options: {
   firstParty?: boolean;
 }): Promise<TokenResult> {
   const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
+  if (options.firstParty !== true && options.tokenEndpoint === undefined) {
+    return { ok: false, error: { code: 'INVALID_CONFIG', message: 'token_endpoint_missing' } };
+  }
   const request: TokenHttpRequest = options.firstParty === true
     ? {
         url: `${baseUrl}/v1/auth/refresh`,
@@ -90,7 +103,7 @@ export async function refreshToken(options: {
         body: JSON.stringify({ refresh_token: options.refreshToken }),
       }
     : {
-        url: `${baseUrl}/oauth/token`,
+        url: options.tokenEndpoint!,
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
           grant_type: 'refresh_token',
@@ -100,7 +113,7 @@ export async function refreshToken(options: {
       };
 
   const outcome = await refreshWithOneImmediateRetry({
-    send: () => tokenRequest(baseUrl, request, 'refresh'),
+    send: () => tokenRequest(request, 'refresh'),
     retryOnceTrigger: refreshRetryOnceTriggerOf,
     isSettled: isSettledRefreshResult,
   });
@@ -125,14 +138,11 @@ interface TokenHttpRequest {
   body: URLSearchParams | string;
 }
 
-async function tokenRequest(baseUrl: string, input: URLSearchParams | TokenHttpRequest, context: 'exchange' | 'refresh'): Promise<TokenResult> {
-  const request: TokenHttpRequest = input instanceof URLSearchParams
-    ? { url: `${baseUrl}/oauth/token`, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: input }
-    : input;
-  const failure = (message: string): TokenResult =>
+async function tokenRequest(request: TokenHttpRequest, context: 'exchange' | 'refresh'): Promise<TokenResult> {
+  const failure = (message: string, requestNotSent = false): TokenResult =>
     context === 'exchange'
       ? { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message } }
-      : { ok: false, error: networkError(message) };
+      : { ok: false, error: networkError(message, requestNotSent) };
   const unreadable2xx = (status: number, message: string, rotated?: unknown, access?: unknown): TokenResult => {
     const handBack = {
       ...(typeof rotated === 'string' && rotated !== '' ? { unusableAnswerRefreshToken: rotated } : {}),
@@ -143,6 +153,7 @@ async function tokenRequest(baseUrl: string, input: URLSearchParams | TokenHttpR
       : { ok: false, error: unreadableRefreshResponseError(status, message), ...handBack };
   };
 
+  const offlineBeforeSend = browserOfflineBeforeSend();
   let response: Response;
   try {
     response = await sdkFetch(request.url, {
@@ -151,7 +162,7 @@ async function tokenRequest(baseUrl: string, input: URLSearchParams | TokenHttpR
       body: request.body,
     });
   } catch (err) {
-    return failure(normalizeNetworkError(err));
+    return failure(normalizeNetworkError(err), isRequestNeverSent(err, offlineBeforeSend));
   }
 
   let json: unknown;

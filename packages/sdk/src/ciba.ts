@@ -12,6 +12,7 @@
  * use the device-grant flow instead.
  */
 import { clientBasicAuthorization } from './internal/client-basic-auth.js';
+import { resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
 import { extractRequestId } from './internal/request-id.js';
 import { CIBA_GRANT_TYPE } from './internal/shared-constants.js';
 import type { SdkError, VerifyResult } from './types.js';
@@ -23,7 +24,7 @@ export interface CibaInitiateOptions {
   loginHint: string;
   /** Human-readable description of the action being authorized. ≤256 chars. */
   bindingMessage: string;
-  /** Optional bound expiry (60–600s). Server default 120s. */
+  /** Optional expiry in seconds. The server keeps it within 60–600s (a value outside is set to the nearer limit; `expiresIn` is the value used). Server default 120s. */
   requestedExpiry?: number;
   /** Optional IETF BCP 47 locale tag (e.g. `pl-PL`). */
   locale?: string;
@@ -92,6 +93,8 @@ export class CibaInvalidRequestError extends CibaError {
 
 interface CibaContext {
   baseUrl: string;
+  /** The issuer of your environment, exactly; its discovery document names the endpoints called. */
+  issuer?: string;
   clientId: string;
   clientSecret: string;
 }
@@ -137,9 +140,12 @@ export async function initiateCiba(
     params.set('binding_message_locale', options.locale);
   }
 
+  const endpoint = await resolveIssuerEndpoint(ctx.issuer, ctx.baseUrl, 'backchannel_authentication_endpoint');
+  if (!endpoint.ok) return endpoint;
+
   let res: Response;
   try {
-    res = await fetch(`${ctx.baseUrl}/oauth/bc-authorize`, {
+    res = await fetch(endpoint.data, {
       method: 'POST',
       redirect: 'error',
       headers: {
@@ -194,7 +200,7 @@ export async function initiateCiba(
 }
 
 /**
- * Poll for CIBA approval via POST /oauth/token grant=urn:openid:params:grant-type:ciba.
+ * Poll for CIBA approval at the issuer's `token_endpoint`, grant=urn:openid:params:grant-type:ciba.
  *
  * Returns Result so the SDK never throws on known API failures. Caller can
  * branch on `result.error.code` (`ciba/authorization_pending` etc.) — the
@@ -208,9 +214,12 @@ export async function pollCiba(
   params.set('grant_type', CIBA_GRANT_TYPE);
   params.set('auth_req_id', authReqId);
 
+  const endpoint = await resolveIssuerEndpoint(ctx.issuer, ctx.baseUrl, 'token_endpoint');
+  if (!endpoint.ok) return endpoint;
+
   let res: Response;
   try {
-    res = await fetch(`${ctx.baseUrl}/oauth/token`, {
+    res = await fetch(endpoint.data, {
       method: 'POST',
       redirect: 'error',
       headers: {

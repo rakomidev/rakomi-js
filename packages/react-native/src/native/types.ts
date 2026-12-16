@@ -162,7 +162,7 @@ export interface AttestationVerifier {
  * NEVER derived from a key or any input). The caller supplies ONLY the canonical
  * request binding (`htm`/`htu`) and the optional server `nonce`; it can never
  * influence the algorithm or inject claims, and the proof carries NO PII
- * (exactly `{htm, htu, jti, iat}` body + optional `nonce`).
+ * (exactly `{htm, htu, jti, iat}` body + optional `nonce` and `ath`).
  */
 export interface DpopProofInput {
   /** HTTP method of the bound request — `"POST"` for the refresh call. */
@@ -175,6 +175,11 @@ export interface DpopProofInput {
   htu: string;
   /** Optional RFC 9449 §8 server nonce, echoed into the proof on a retry. */
   nonce?: string;
+  /**
+   * RFC 9449 §4.2 `ath`: base64url SHA-256 of the access token the request presents (`Authorization: DPoP …`).
+   * Absent when the request presents none (the refresh call). The prover puts it into the proof as given.
+   */
+  ath?: string;
 }
 
 export interface DpopProver {
@@ -193,6 +198,13 @@ export interface DpopProver {
    * of the session's keypair.
    */
   jktHint(): Promise<string>;
+  /**
+   * Delete the session keypair from the secure element (and everything that names it). The SDK calls
+   * it when a session ends (sign-out, a refresh that ends the session, a bound session whose key no
+   * longer matches); the next sign-in then generates a new key. It resolves when the key is gone, and
+   * also when there is none. A rejection is reported, never retried with a proof-less request.
+   */
+  deleteKey(): Promise<void>;
 }
 
 /** Reserved for RFC 9126 PAR (Pushed Authorization Requests). */
