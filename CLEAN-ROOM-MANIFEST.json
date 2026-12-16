@@ -29,14 +29,14 @@
   "packages": [
     {
       "name": "@rakomi/node",
-      "version": "0.21.0",
+      "version": "0.22.0",
       "tagPrefix": "sdk",
       "emittedSymbols": [],
       "fileCount": 43
     },
     {
       "name": "@rakomi/react",
-      "version": "0.20.0",
+      "version": "0.20.1",
       "tagPrefix": "react",
       "emittedSymbols": [
         "GA_LOCALES",
@@ -63,14 +63,14 @@
     },
     {
       "name": "@rakomi/react-native",
-      "version": "0.18.0",
+      "version": "0.18.1",
       "tagPrefix": "react-native",
       "emittedSymbols": [],
       "fileCount": 42
     },
     {
       "name": "@rakomi/sdk-core",
-      "version": "0.18.0",
+      "version": "0.18.1",
       "tagPrefix": "sdk-core",
       "emittedSymbols": [
         "GA_LOCALES",
@@ -102,7 +102,7 @@
     },
     {
       "name": "rakomi",
-      "version": "0.7.1",
+      "version": "0.7.2",
       "tagPrefix": "cli",
       "emittedSymbols": [],
       "fileCount": 39
@@ -475,7 +475,7 @@
     },
     {
       "path": "packages/react-native/src/oauth/social-auth.ts",
-      "sha256": "sha256:ca190f326f1d29a9fbe7ad88820e8307874984d7980bc46280da3c8bd73d36bd"
+      "sha256": "sha256:723aaeb20a1bc8333054f4d08a3e97323843d2df7ee616bfa6739c02f480810c"
     },
     {
       "path": "packages/react/src/_inlined-symbols.ts",
@@ -1215,11 +1215,11 @@
     },
     {
       "path": "packages/sdk/src/types.ts",
-      "sha256": "sha256:ac58d0d4bb822f5972b16797f02433e69dabe1e689864263e19586efdb801ec7"
+      "sha256": "sha256:245ea2e981a55c0b5f999f10586ea88f8dc77dfc811264fe116c7ad02afb7979"
     },
     {
       "path": "packages/sdk/src/verify-dpop-binding.ts",
-      "sha256": "sha256:f6d0ea9a10cb9c176e23e04e7dadf56eaec7fd332f743f113b1752d35a676d91"
+      "sha256": "sha256:abbe21852cc38f42bed412d6929c6eeb852044ff2c9ebb5d98b7c561ae1fad1d"
     },
     {
       "path": "packages/sdk/src/verify-id-token.ts",

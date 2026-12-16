@@ -100,7 +100,6 @@ async function checkProof(
     reject('malformed');
   }
   if (header.typ !== 'dpop+jwt') reject('typ_rejected');
-  if ('kid' in header) reject('kid_forbidden');
   for (const banned of ['x5c', 'jku', 'x5u']) {
     if (banned in header) reject('malformed');
   }

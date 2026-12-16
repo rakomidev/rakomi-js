@@ -1,3 +1,7 @@
+## 0.18.1 — 2026-12-16
+
+- The previous version of this package was tagged but never published to npm (`@rakomi/sdk-core` 0.18.0, `@rakomi/node` 0.21.0, `@rakomi/react` 0.20.0, `@rakomi/react-native` 0.18.0, `rakomi` 0.7.1). This release is the first to publish the changes listed under that version.
+
 ## 0.18.0 — 2026-12-16
 
 - Breaking: `getToken(request?)` takes an optional `TokenRequest` (`{ method, url }`) and returns the headers for that request. For a DPoP-bound session `tokenType` is `DPoP` and `headers` holds `Authorization: DPoP <token>` and a `DPoP` proof bound to the method, the URL and the token (`ath`, RFC 9449 §4.2, §7.1). For other sessions `tokenType` is `Bearer` and `headers` holds `Authorization: Bearer <token>`. Without a request, `headers` is empty. `TokenResult.tokenType` is `'Bearer' | 'DPoP'`. A proof that cannot be built returns `INVALID_CONFIG`, never a Bearer header.

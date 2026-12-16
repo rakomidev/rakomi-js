@@ -170,10 +170,12 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
   }
 
   try {
-    buildAuthorizationUrl(authorizationUrlInput(input, input.authorizationEndpoint ?? PLACEHOLDER_AUTHORIZATION_ENDPOINT, 'state', 'challenge'));
+    buildAuthorizationUrl(authorizationUrlInput(input, input.authorizationEndpoint ?? input.expectedIssuer, 'state', 'challenge'));
   } catch (e) {
     if (!(e instanceof InvalidAuthorizationParameterError)) throw e;
-    return { ok: false, error: { code: 'INVALID_CONFIG', message: e.message } };
+    if (input.authorizationEndpoint !== undefined || e.parameter !== 'authorizationEndpoint') {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: e.message } };
+    }
   }
 
   if (input.tokenEndpoint !== undefined) {
@@ -386,9 +388,6 @@ const SIGN_IN_ENDPOINT_FIELDS: readonly DiscoveryEndpointName[] = ['authorizatio
 function scopeHasOpenid(scope: string | undefined): boolean {
   return (scope ?? '').split(/\s+/).includes('openid');
 }
-
-/** Stands in for a discovered authorization endpoint while the request's parameters are checked. */
-const PLACEHOLDER_AUTHORIZATION_ENDPOINT = 'https://issuer.invalid/authorize';
 
 function authorizationUrlInput(
   input: StartSocialSignInInput,
