@@ -11,10 +11,20 @@
 const DB_NAME = 'rakomi-magic-link';
 const STORE = 'device-keys';
 
+/**
+ * `value` without its trailing `=` padding, by a linear scan: the regex `/=+$/` backtracks in
+ * polynomial time on a long run of `=` followed by another character (js/polynomial-redos).
+ */
+function withoutPadding(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 61) end--;
+  return value.slice(0, end);
+}
+
 function base64url(bytes: Uint8Array): string {
   let bin = '';
   for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return withoutPadding(btoa(bin)).replace(/\+/g, '-').replace(/\//g, '_');
 }
 
 function ascii(text: string): Uint8Array<ArrayBuffer> {

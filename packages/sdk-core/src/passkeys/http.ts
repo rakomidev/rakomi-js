@@ -7,8 +7,17 @@
  */
 
 import type { HttpClient } from '../types/adapters.js';
-import { mapPasskeyHttpError, passkeyNetworkError, type PasskeySurface,readErrorBody } from './errors.js';
+import { mapPasskeyHttpError, passkeyError, passkeyNetworkError, type PasskeySurface,readErrorBody } from './errors.js';
 import type { PasskeyError } from './types.js';
+
+/**
+ * Supplies the headers that present the signed-in user's access token on ONE request, built when the
+ * request is about to be sent: `Authorization` always, and for a DPoP-bound session (RFC 9449) the `DPoP`
+ * proof for exactly this `method` and `url` (a proof is single-use). A Bearer app returns
+ * `{ Authorization: 'Bearer <token>' }`. It rejects when the headers cannot be built; the request is then
+ * not sent (`PASSKEY_REQUEST_FAILED`), never sent without them.
+ */
+export type AuthHeadersProvider = (method: string, url: string) => Promise<Record<string, string>>;
 
 export interface PasskeyRequestInput {
   http: HttpClient;
@@ -16,7 +25,7 @@ export interface PasskeyRequestInput {
   clientId: string;
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   body?: Record<string, unknown>;
-  accessToken?: string;
+  authHeaders?: AuthHeadersProvider;
   stepUpToken?: string;
   surface: PasskeySurface;
   signal?: AbortSignal;
@@ -33,7 +42,14 @@ export async function passkeyRequest(input: PasskeyRequestInput): Promise<Passke
     'X-API-Key': input.clientId,
   };
   if (input.body !== undefined) headers['Content-Type'] = 'application/json';
-  if (input.accessToken !== undefined) headers['Authorization'] = `Bearer ${input.accessToken}`;
+  const method = input.method ?? 'POST';
+  if (input.authHeaders !== undefined) {
+    try {
+      Object.assign(headers, await input.authHeaders(method, input.url));
+    } catch (err) {
+      return { ok: false, error: passkeyError('PASSKEY_REQUEST_FAILED', err instanceof Error ? err.message : 'the request could not be authorized') };
+    }
+  }
   if (input.stepUpToken !== undefined && input.surface !== 'assert') {
     headers['X-Step-Up-Token'] = input.stepUpToken;
   }
@@ -41,7 +57,7 @@ export async function passkeyRequest(input: PasskeyRequestInput): Promise<Passke
   let response: Response;
   try {
     response = await input.http.fetch(input.url, {
-      method: input.method ?? 'POST',
+      method,
       headers,
       ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }),
       ...(input.signal === undefined ? {} : { signal: input.signal }),

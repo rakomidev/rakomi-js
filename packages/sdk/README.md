@@ -52,7 +52,9 @@ if (result.ok) {
 API keys must start with `akm_live_` (production) or `akm_test_` (testing).
 
 `issuer` has no default. Without it, `verifyToken()` and `middleware()` return `config/missing_issuer` and
-accept no token. A client used only for the management API needs no `issuer`. `verifyRakomiToken()` and
+accept no token, and the OAuth calls (code exchange, refresh, device flow, CIBA, token exchange) send nothing:
+their endpoints are the ones the issuer's discovery document names. A client used only for the management API
+needs no `issuer`. `verifyRakomiToken()` and
 `verifyLogoutToken()` take `issuer` as a required option.
 
 An `akm_test_` key acts on the test environment's data only; a record of the live environment answers `404`. The
@@ -73,7 +75,15 @@ a tenant whose policy allows it, on a plan that includes it.
 
 ```typescript
 // 1. Ask the human: adds `offline_access` to the scope and sends `prompt=consent`.
-const url = rakomi.buildAuthorizeUrl({ redirectUri, codeChallenge, state, offlineAccess: true });
+const endpoint = await rakomi.resolveAuthorizationEndpoint(); // from the issuer's discovery document
+if (!endpoint.ok) throw new Error(endpoint.error.code);
+const url = rakomi.buildAuthorizeUrl({
+  authorizationEndpoint: endpoint.data,
+  redirectUri,
+  codeChallenge,
+  state,
+  offlineAccess: true,
+});
 
 // 2. Renew, server-side, with the agent client's own credentials.
 const renewed = await rakomi.refreshAgentToken({ refreshToken: stored });

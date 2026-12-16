@@ -17,6 +17,13 @@ export {
   sanitizeCredentialEnvelope,
 } from './passkey-envelope.js';
 export type {
+  CreatePlatformDpopProverOptions,
+  DpopKeyBacking,
+  PlatformDpopProver,
+  RakomiDpopNativeModule,
+} from './platform-dpop-prover.js';
+export { createPlatformDpopProver, DPOP_KEY_ALIAS_PREFIX } from './platform-dpop-prover.js';
+export type {
   AppLifecycle,
   AppStateSubscription,
   AppStateValue,

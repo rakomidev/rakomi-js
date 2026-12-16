@@ -120,6 +120,9 @@ export async function anonymousSignin(
  * Decode an access token's `is_anonymous` claim WITHOUT verifying the signature.
  * Used only to gate the `AnonymousSessionExpiredError` path — callers should still
  * verify any trust-sensitive claim via `client.verifyToken()`.
+ *
+ * A guest token verifies with `client.verifyToken()` / `middleware()` although it carries no `email`
+ * (`sid` is still required); the verified payload has `isAnonymous: true` and no `email`.
  */
 export function isAnonymousTokenHeuristic(accessToken: string): boolean {
   try {

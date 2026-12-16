@@ -126,7 +126,7 @@ export class TabSync {
         }),
       ).catch((err: unknown) => {
         clearTimeout(timeoutId);
-        const isAbort = err instanceof Error && err.name === 'AbortError';
+        const isAbort = typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'AbortError';
         if (isAbort) {
           resolve({ acquired: false, release: () => {} });
         } else {

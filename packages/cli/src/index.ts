@@ -158,6 +158,7 @@ async function dispatch(args: readonly string[], deps: RunDeps): Promise<ExitCod
           stdout: deps.stdout,
           now: () => Date.now(),
           explicitTenantId: typeof values['tenant-id'] === 'string' ? values['tenant-id'] : undefined,
+          ...(typeof values.issuer === 'string' ? { explicitIssuer: values.issuer } : {}),
         });
         return EXIT.OK;
       }
@@ -184,7 +185,7 @@ async function dispatch(args: readonly string[], deps: RunDeps): Promise<ExitCod
     }
 
     case 'logout':
-      runLogout({ session: deps.session, stdout: deps.stdout });
+      await runLogout({ ...httpDeps, session: deps.session, stdout: deps.stdout });
       return EXIT.OK;
 
     case 'whoami':

@@ -290,7 +290,7 @@ export interface UseBaasSubscriptionReturn {
 
 /**
  * Fetch the signed-in user's BaaS subscription for `tenantSlug`. Authenticated:
- * sends `Authorization: Bearer <accessToken>` from `getToken()`.
+ * sends the access token from `getToken({ method, url })` (`DPoP` with a proof for a DPoP-bound session).
  *
  * 404 (no subscription) → `subscription: null` + `isLoaded: true` (NOT an error).
  */
@@ -305,10 +305,18 @@ export function useBaasSubscription({ tenantSlug }: { tenantSlug: string }): Use
     let cancelled = false;
     void (async () => {
       try {
-        const tokenResult = await getToken();
-        const headers: Record<string, string> = { Accept: 'application/json', 'X-API-Key': publishableKey };
-        if (tokenResult.ok) headers['Authorization'] = `Bearer ${tokenResult.token}`;
-        const response = await http.fetch(`${baseUrl}/v1/billing/baas/${encodeURIComponent(tenantSlug)}/user/subscription`, {
+        const url = `${baseUrl}/v1/billing/baas/${encodeURIComponent(tenantSlug)}/user/subscription`;
+        const tokenResult = await getToken({ method: 'GET', url });
+        if (!tokenResult.ok) {
+          if (!cancelled) setError('message' in tokenResult.error ? tokenResult.error.message : tokenResult.error.code);
+          return;
+        }
+        const headers: Record<string, string> = {
+          Accept: 'application/json',
+          'X-API-Key': publishableKey,
+          ...tokenResult.headers,
+        };
+        const response = await http.fetch(url, {
           method: 'GET',
           headers,
         });

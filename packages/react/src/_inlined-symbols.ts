@@ -59,6 +59,8 @@ export const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
 
 export const PASSWORD_MIN_LENGTH = 12;
 
+export const RAKOMI_PLATFORM_AUDIENCE = 'https://api.rakomi.com';
+
 /**
  * Alpha-composite foreground over background at given opacity (0-1).
  * Clamps opacity to [0, 1]. Returns bg for invalid hex inputs.

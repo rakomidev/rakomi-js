@@ -13,6 +13,7 @@ export interface AuthorizationServer {
 }
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const PRINTABLE_ASCII = /^[\x21-\x7e]+$/;
 
 /**
  * An absolute URL without a fragment or credentials: https, or plain http on a loopback host only
@@ -43,11 +44,21 @@ function isPlatformHost(hostname: string): boolean {
 }
 
 /**
+ * `value` without its trailing slashes, by a linear scan: the regex `/\/+$/` backtracks in
+ * polynomial time on a long run of slashes followed by another character (js/polynomial-redos).
+ */
+export function withoutTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end--;
+  return value.slice(0, end);
+}
+
+/**
  * The RFC 8414 §3.1 metadata URL of `issuer`: the well-known path inserted before the issuer's path
  * (none for an issuer without a path or with `/` alone), on `origin`.
  */
 export function authorizationServerMetadataUrl(issuer: string, origin: string): string {
-  const path = new URL(issuer).pathname.replace(/\/+$/, '');
+  const path = withoutTrailingSlashes(new URL(issuer).pathname);
   return `${origin}/.well-known/oauth-authorization-server${path}`;
 }
 
@@ -69,7 +80,7 @@ export async function discoverAuthorizationServer(
   const apiOrigin = new URL(apiUrl).origin;
   let metadataUrl: string;
   if (explicitIssuer !== undefined) {
-    const issuerUrl = endpointUrl(explicitIssuer, true);
+    const issuerUrl = PRINTABLE_ASCII.test(explicitIssuer) ? endpointUrl(explicitIssuer, true) : undefined;
     if (issuerUrl === undefined || issuerUrl.search !== '') {
       throw new CliError(
         `The issuer ${shown(explicitIssuer)} is not an https:// URL without a query or fragment (plain http:// only on localhost).`,
@@ -78,7 +89,7 @@ export async function discoverAuthorizationServer(
     }
     metadataUrl = authorizationServerMetadataUrl(explicitIssuer, isPlatformHost(issuerUrl.hostname) ? apiOrigin : issuerUrl.origin);
   } else {
-    metadataUrl = `${apiUrl.replace(/\/+$/, '')}/.well-known/oauth-authorization-server`;
+    metadataUrl = `${withoutTrailingSlashes(apiUrl)}/.well-known/oauth-authorization-server`;
   }
   const loopbackHttp = (() => {
     const u = new URL(metadataUrl);
@@ -100,7 +111,7 @@ export async function discoverAuthorizationServer(
   }
   const doc = body as Record<string, unknown>;
   const issuer = doc['issuer'];
-  if (typeof issuer !== 'string' || endpointUrl(issuer, true) === undefined) {
+  if (typeof issuer !== 'string' || !PRINTABLE_ASCII.test(issuer) || endpointUrl(issuer, true) === undefined) {
     throw new CliError(`The authorization server metadata at ${metadataUrl} names no valid issuer.`, EXIT.FAIL);
   }
   if (explicitIssuer !== undefined && issuer !== explicitIssuer) {

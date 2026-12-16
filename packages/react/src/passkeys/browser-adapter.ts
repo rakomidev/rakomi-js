@@ -71,7 +71,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /**
  * The names a rejection may be classified by.
  *
- * Both `err.name` and `err.cause?.name` are read. In `@simplewebauthn/browser@13.2.0` a
+ * Both `err.name` and `err.cause?.name` are read. In `@simplewebauthn/browser@13.3.0` a
  * `WebAuthnError` sets `this.name = name ?? cause.name` and no call site passes an explicit `name`,
  * so today the two are always equal — the second read is forward-compatibility insurance against a
  * release that starts passing its own taxonomy name, not a currently-observed divergence. Do not
@@ -205,7 +205,7 @@ let inFlight: symbol | null = null;
 /**
  * Honour the caller's abort signal: cancel the native ceremony, and settle the promise.
  *
- * `@simplewebauthn/browser@13.2.0` accepts no `signal` argument — both ceremony functions
+ * `@simplewebauthn/browser@13.3.0` accepts no `signal` argument — both ceremony functions
  * unconditionally install the signal of a page-global `WebAuthnAbortService` singleton. That
  * singleton's `cancelCeremony()` aborts the signal the library handed to
  * `navigator.credentials.create()` / `.get()`, and an aborted signal makes the browser cancel the

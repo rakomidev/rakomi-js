@@ -15,6 +15,7 @@
  * agent flow, use CIBA.
  */
 import { clientBasicAuthorization } from './internal/client-basic-auth.js';
+import { resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
 import {
   TOKEN_EXCHANGE_ACCESS_TOKEN_TYPE,
   TOKEN_EXCHANGE_GRANT_TYPE,
@@ -73,6 +74,8 @@ export class TokenExchangeInvalidClientError extends TokenExchangeError {
 
 interface ExchangeContext {
   baseUrl: string;
+  /** The issuer of your environment, exactly; its discovery document names the endpoints called. */
+  issuer?: string;
   clientId: string;
   clientSecret: string;
 }
@@ -114,9 +117,12 @@ export async function exchangeTokenViaApi(
     params.set('audience', options.audience);
   }
 
+  const endpoint = await resolveIssuerEndpoint(ctx.issuer, ctx.baseUrl, 'token_endpoint');
+  if (!endpoint.ok) return endpoint;
+
   let res: Response;
   try {
-    res = await fetch(`${ctx.baseUrl}/oauth/token`, {
+    res = await fetch(endpoint.data, {
       method: 'POST',
       redirect: 'error',
       headers: {

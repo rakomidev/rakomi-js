@@ -25,10 +25,9 @@ import {
   parseRetryAfterSeconds,
   RakomiError,
 } from './errors.js';
-import { discoveryOriginFor } from './internal/issuer.js';
-import { resolveIssuerRevocationEndpoint } from './internal/issuer-jwks.js';
+import { resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
 import { redirectUriShapeError } from './internal/redirect-uri.js';
-import { isRefreshRetryOnceStatus, refreshWithOneImmediateRetry } from './internal/refresh-retry-once.js';
+import { isRefreshRetryOnceStatus, isRequestNeverSent, refreshWithOneImmediateRetry } from './internal/refresh-retry-once.js';
 import type {
   AgentTokenRefreshOptions,
   AgentTokenRefreshResult,
@@ -141,12 +140,11 @@ export function generateState(): string {
  * Build a full authorize URL with all required parameters.
  * Pure function — no config dependency, usable without RakomiClient instance.
  *
- * Defaults to `${baseUrl}/oauth/authorize` when no `authorizationEndpoint` override is given —
- * unchanged from previous versions. Callers driving a real top-level browser navigation (a "Sign
- * in" redirect) should resolve `authorizationEndpoint` via {@link resolveAuthorizationEndpoint}
- * first — a bare API-host `/oauth/authorize` navigation returns JSON, not a login form.
+ * `authorizationEndpoint` is required: the `authorization_endpoint` of the issuer's discovery
+ * document, from {@link resolveAuthorizationEndpoint}.
  *
- * Throws a `RakomiError` (`oauth/invalid_request`) when `redirectUri` does not have a shape an
+ * Throws a `RakomiError` (`oauth/invalid_request`) when `authorizationEndpoint` is missing or not an
+ * absolute URL, when `redirectUri` does not have a shape an
  * OAuth client can register (https; http only on a loopback host; a reverse-DNS private-use
  * scheme; no fragment, no wildcard), when `authorizationEndpoint` has a fragment (RFC 6749 §3.1),
  * when `maxAge` is not a non-negative integer, when `nonce` is empty or sent without the `openid`
@@ -156,19 +154,26 @@ export function generateState(): string {
  */
 export function buildAuthorizeUrl(options: AuthorizeUrlOptions): string {
   assertRedirectUri(options.redirectUri);
-  const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
   let scope =
     Array.isArray(options.scope) ? options.scope.join(' ') : (options.scope ?? DEFAULT_SCOPE);
   if (options.offlineAccess === true && !scope.split(/\s+/).includes('offline_access')) {
     scope = `${scope} offline_access`;
   }
 
-  if (options.authorizationEndpoint?.includes('#')) {
+  if (typeof options.authorizationEndpoint !== 'string' || options.authorizationEndpoint.length === 0) {
+    throw new RakomiError(
+      OAUTH_INVALID_REQUEST('authorizationEndpoint is required: resolve it with resolveAuthorizationEndpoint()'),
+    );
+  }
+  if (options.authorizationEndpoint.includes('#')) {
     throw new RakomiError(OAUTH_INVALID_REQUEST('authorizationEndpoint must not have a fragment'));
   }
-  const url = options.authorizationEndpoint
-    ? new URL(options.authorizationEndpoint)
-    : new URL('/oauth/authorize', baseUrl);
+  let url: URL;
+  try {
+    url = new URL(options.authorizationEndpoint);
+  } catch {
+    throw new RakomiError(OAUTH_INVALID_REQUEST('authorizationEndpoint must be an absolute URL'));
+  }
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('client_id', options.clientId);
   url.searchParams.set('redirect_uri', options.redirectUri);
@@ -237,8 +242,8 @@ export function generateNonce(): string {
 }
 
 /**
- * Exchange an authorization code for tokens via POST /oauth/token.
- * Never throws — returns VerifyResult<OAuthTokenResponse>.
+ * Exchange an authorization code for tokens at the `token_endpoint` of the issuer's discovery
+ * document (`issuer` is required). Never throws — returns VerifyResult<OAuthTokenResponse>.
  *
  * With `nonce` (the one the authorization request sent) and `issuer`, the response must carry an ID
  * token that passes {@link verifyIdToken}, `nonce` and `maxAge` included; otherwise the result is an
@@ -264,6 +269,9 @@ export async function exchangeCode(
     const idTokenCheck = idTokenCheckOf(options, clientId);
 
     const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
+    const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint');
+    if (!tokenEndpoint.ok) return tokenEndpoint;
+    const issuer = options.issuer!;
     const params: Record<string, string> = {
       grant_type: 'authorization_code',
       code: options.code,
@@ -280,7 +288,7 @@ export async function exchangeCode(
     let dpopProof: string | undefined;
     if (session) {
       try {
-        dpopProof = await session.resolveProof('POST', '/oauth/token');
+        dpopProof = await session.resolveProof('POST', tokenEndpoint.data);
       } catch {
         return { ok: false, error: AUTH_DPOP_PROVER_UNAVAILABLE() };
       }
@@ -289,13 +297,13 @@ export async function exchangeCode(
       }
     }
 
-    const outcome = await tokenRequest(baseUrl, body, dpopProof);
-    endUnusableAnswer(baseUrl, outcome, clientId, clientSecret);
+    const outcome = await tokenRequest(tokenEndpoint.data, body, dpopProof);
+    endUnusableAnswer(issuer, baseUrl, outcome, clientId, clientSecret);
     if (idTokenCheck !== undefined && outcome.result.ok) {
       const refusal = await refuseIdToken(outcome.result.data.id_token, idTokenCheck);
       if (refusal !== undefined) {
         await settledWithin(
-          revokeRefusedSignIn(idTokenCheck.issuer, discoveryOriginFor(idTokenCheck.issuer, baseUrl), outcome.result.data, clientId, clientSecret),
+          revokeAtIssuer(idTokenCheck.issuer, baseUrl, outcome.result.data, clientId, clientSecret),
           REFUSED_SIGN_IN_REVOKE_WAIT_MS,
         );
         return { ok: false, error: refusal };
@@ -315,7 +323,7 @@ export async function exchangeCode(
 }
 
 /**
- * Refresh an OAuth token via POST /oauth/token.
+ * Refresh an OAuth token at the `token_endpoint` of the issuer's discovery document (`issuer` is required).
  * Serializes concurrent calls with the same refresh token to prevent nuclear revocation.
  * Never throws — returns VerifyResult<OAuthTokenResponse>.
  */
@@ -366,6 +374,7 @@ export async function refreshAgentToken(
     clientSecret: options.clientSecret,
     ...(options.scope !== undefined ? { scope: options.scope } : {}),
     ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
+    ...(options.issuer !== undefined ? { issuer: options.issuer } : {}),
     ...(options.dpop !== undefined ? { dpop: options.dpop } : {}),
   });
   if (!result.ok) return result;
@@ -389,7 +398,7 @@ export async function refreshAgentToken(
 }
 
 /**
- * Perform an in-band DPoP refresh-key ROTATION via POST /oauth/token
+ * Perform an in-band DPoP refresh-key ROTATION at the issuer's `token_endpoint`
  * Co-presents the OLD-key proof (the
  * session's current key, on the primary `DPoP` header — backward-safe) and a
  * fresh NEW-key proof (on the `DPoP-Rotate` header) on ONE refresh request, then
@@ -440,8 +449,6 @@ export async function rotateRefreshKey(
   }
 }
 
-const REFRESH_PATH = '/oauth/token';
-
 /**
  * Run the rotation ceremony INSIDE the session's single-flight latch. Builds both
  * proofs (call-scoped incoming prover), sends the dual-header request, does the
@@ -453,6 +460,9 @@ async function executeRotation(
   session: DpopSession,
 ): Promise<VerifyResult<RotationTokenResponse>> {
   const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
+  const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint');
+  if (!tokenEndpoint.ok) return tokenEndpoint;
+  const issuer = options.issuer!;
   const params: Record<string, string> = {
     grant_type: 'refresh_token',
     refresh_token: options.refreshToken,
@@ -465,7 +475,7 @@ async function executeRotation(
 
   let proofs;
   try {
-    proofs = await session.resolveRotationProofs('POST', REFRESH_PATH);
+    proofs = await session.resolveRotationProofs('POST', tokenEndpoint.data);
   } catch {
     return { ok: false, error: AUTH_DPOP_PROVER_UNAVAILABLE() };
   }
@@ -473,12 +483,12 @@ async function executeRotation(
     return { ok: false, error: AUTH_DPOP_PROVER_UNAVAILABLE() };
   }
 
-  let outcome = await tokenRequest(baseUrl, body, proofs.oldProof, proofs.newProof);
+  let outcome = await tokenRequest(tokenEndpoint.data, body, proofs.oldProof, proofs.newProof);
 
   if (outcome.nonceChallenge !== undefined) {
     let retry;
     try {
-      retry = await session.resolveRotationProofs('POST', REFRESH_PATH, {
+      retry = await session.resolveRotationProofs('POST', tokenEndpoint.data, {
         nonce: outcome.nonceChallenge,
         incoming: proofs.incoming,
       });
@@ -488,10 +498,10 @@ async function executeRotation(
     if (!retry.oldProof || !retry.newProof) {
       return { ok: false, error: AUTH_DPOP_PROVER_UNAVAILABLE() };
     }
-    outcome = await tokenRequest(baseUrl, body, retry.oldProof, retry.newProof);
+    outcome = await tokenRequest(tokenEndpoint.data, body, retry.oldProof, retry.newProof);
   }
 
-  endUnusableAnswer(baseUrl, outcome, options.clientId!, options.clientSecret);
+  endUnusableAnswer(issuer, baseUrl, outcome, options.clientId!, options.clientSecret);
   return finalizeRotation(outcome, session, proofs.incoming, proofs.newJkt);
 }
 
@@ -597,6 +607,9 @@ async function executeRefreshOnce(
   options: OAuthRefreshOptions,
 ): Promise<VerifyResult<OAuthTokenResponse>> {
   const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
+  const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint');
+  if (!tokenEndpoint.ok) return tokenEndpoint;
+  const issuer = options.issuer!;
   const session = options.dpop;
   const params: Record<string, string> = {
     grant_type: 'refresh_token',
@@ -614,34 +627,34 @@ async function executeRefreshOnce(
 
   const attachProof = session?.isBound === true;
   if (!attachProof) {
-    const outcome = await tokenRequest(baseUrl, body);
-    endUnusableAnswer(baseUrl, outcome, options.clientId!, options.clientSecret);
+    const outcome = await tokenRequest(tokenEndpoint.data, body);
+    endUnusableAnswer(issuer, baseUrl, outcome, options.clientId!, options.clientSecret);
     if (session && outcome.result.ok) {
       await session.observeTokenType(outcome.result.data.token_type, false);
     }
     return remapRefreshError(outcome.result);
   }
 
-  const proof = await resolveRefreshProof(session!);
+  const proof = await resolveRefreshProof(session!, tokenEndpoint.data);
   if (proof === null) {
     return { ok: false, error: AUTH_DPOP_PROVER_UNAVAILABLE() };
   }
-  const outcome = await tokenRequest(baseUrl, body, proof);
+  const outcome = await tokenRequest(tokenEndpoint.data, body, proof);
 
   if (outcome.nonceChallenge !== undefined) {
-    const retryProof = await resolveRefreshProof(session!, outcome.nonceChallenge);
+    const retryProof = await resolveRefreshProof(session!, tokenEndpoint.data, outcome.nonceChallenge);
     if (retryProof === null) {
       return { ok: false, error: AUTH_DPOP_PROVER_UNAVAILABLE() };
     }
-    const retryOutcome = await tokenRequest(baseUrl, body, retryProof);
-    endUnusableAnswer(baseUrl, retryOutcome, options.clientId!, options.clientSecret);
+    const retryOutcome = await tokenRequest(tokenEndpoint.data, body, retryProof);
+    endUnusableAnswer(issuer, baseUrl, retryOutcome, options.clientId!, options.clientSecret);
     if (retryOutcome.result.ok) {
       await session!.observeTokenType(retryOutcome.result.data.token_type, true);
     }
     return remapRefreshError(retryOutcome.result);
   }
 
-  endUnusableAnswer(baseUrl, outcome, options.clientId!, options.clientSecret);
+  endUnusableAnswer(issuer, baseUrl, outcome, options.clientId!, options.clientSecret);
   if (outcome.result.ok) {
     await session!.observeTokenType(outcome.result.data.token_type, true);
   }
@@ -701,27 +714,23 @@ async function settledWithin(work: Promise<unknown>, ms: number): Promise<void> 
 }
 
 /**
- * RFC 7009 revocation of the tokens of a sign-in refused for its ID token, at the issuer's
+ * RFC 7009 revocation of tokens the caller never receives (a sign-in refused for its ID token, an unusable answer), at the issuer's
  * `revocation_endpoint` (RFC 8414 discovery, the document's `issuer` equal to `issuer`): the refresh
  * token, then the access token, each with its `token_type_hint` and the client's own authentication.
  * Never rejects. Nothing is revoked when the document cannot be read, names another issuer, names
  * no revocation endpoint, one on another origin than the document, or a plain-http one (other than
  * loopback): the tokens then stay valid until they expire.
  */
-async function revokeRefusedSignIn(
+async function revokeAtIssuer(
   issuer: string,
-  discoveryOrigin: string | undefined,
+  baseUrl: string,
   tokens: { refresh_token?: string; access_token?: string },
   clientId: string,
   clientSecret?: string,
 ): Promise<void> {
-  let endpoint: string | undefined;
-  try {
-    endpoint = await resolveIssuerRevocationEndpoint(issuer, discoveryOrigin);
-  } catch {
-    return;
-  }
-  if (endpoint === undefined) return;
+  const resolved = await resolveIssuerEndpoint(issuer, baseUrl, 'revocation_endpoint');
+  if (!resolved.ok) return;
+  const endpoint = resolved.data;
   for (const [token, hint] of [
     [tokens.refresh_token, 'refresh_token'],
     [tokens.access_token, 'access_token'],
@@ -743,31 +752,21 @@ async function revokeRefusedSignIn(
   }
 }
 
-/** Best-effort RFC 7009 revocation of a token the caller will never receive, with its type hint. */
-function revokeQuietly(baseUrl: string, token: string | undefined, hint: 'refresh_token' | 'access_token', clientId: string, clientSecret?: string): void {
-  if (typeof token !== 'string' || token.length === 0) return;
-  const params: Record<string, string> = { token, token_type_hint: hint, client_id: clientId };
-  if (clientSecret) params.client_secret = clientSecret;
-  void fetch(`${baseUrl}/oauth/revoke`, {
-    method: 'POST',
-    redirect: 'error',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(params),
-  })
-    .then((response) => response.body?.cancel())
-    .catch(() => undefined);
-}
-
 /**
  * End, without waiting, the tokens of a 2xx answer this SDK reports as an error (no usable access
  * token, token_type or expires_in): the server issued or rotated to them, and the caller never sees
  * them, so left alone they would stay valid until they expire. RFC 7009 revocation of each (the
- * refresh token and the access token, each with its hint) with the client's own authentication (in
- * the body, as on the token endpoint). An answer whose body could not be read sends nothing.
+ * refresh token and the access token, each with its hint) at the issuer's `revocation_endpoint`,
+ * with the client's own authentication (in the body, as on the token endpoint). An answer whose body
+ * could not be read sends nothing, and so does an issuer whose document names no usable endpoint.
  */
-function endUnusableAnswer(baseUrl: string, outcome: TokenRequestOutcome, clientId: string, clientSecret?: string): void {
-  revokeQuietly(baseUrl, outcome.unusableAnswerRefreshToken, 'refresh_token', clientId, clientSecret);
-  revokeQuietly(baseUrl, outcome.unusableAnswerAccessToken, 'access_token', clientId, clientSecret);
+function endUnusableAnswer(issuer: string, baseUrl: string, outcome: TokenRequestOutcome, clientId: string, clientSecret?: string): void {
+  const tokens = {
+    ...(outcome.unusableAnswerRefreshToken !== undefined ? { refresh_token: outcome.unusableAnswerRefreshToken } : {}),
+    ...(outcome.unusableAnswerAccessToken !== undefined ? { access_token: outcome.unusableAnswerAccessToken } : {}),
+  };
+  if (tokens.refresh_token === undefined && tokens.access_token === undefined) return;
+  void revokeAtIssuer(issuer, baseUrl, tokens, clientId, clientSecret);
 }
 
 /**
@@ -776,9 +775,9 @@ function endUnusableAnswer(baseUrl: string, outcome: TokenRequestOutcome, client
  * caller maps that to `auth/dpop_prover_unavailable` (never a silent Bearer
  * downgrade). A fresh proof ⇒ a fresh `jti` per HTTP attempt.
  */
-async function resolveRefreshProof(session: DpopSession, nonce?: string): Promise<string | null> {
+async function resolveRefreshProof(session: DpopSession, tokenEndpoint: string, nonce?: string): Promise<string | null> {
   try {
-    const proof = await session.resolveProof('POST', REFRESH_PATH, nonce !== undefined ? { nonce } : undefined);
+    const proof = await session.resolveProof('POST', tokenEndpoint, nonce !== undefined ? { nonce } : undefined);
     return proof || null;
   } catch {
     return null;
@@ -810,7 +809,7 @@ const RFC6749_ERROR_MAP: Record<string, (detail?: string) => SdkError> = {
 };
 
 /**
- * Result of a single POST /oauth/token attempt.
+ * Result of a single token-endpoint attempt.
  *
  * `nonceChallenge` is set ONLY when the server responded with an RFC 9449 §8
  * `use_dpop_nonce` challenge carrying a `DPoP-Nonce` response header — the
@@ -871,14 +870,14 @@ function wwwAuthenticateHasError(headerValue: string | null, error: string): boo
 const TRANSPORT_FAILURES = new WeakSet<object>();
 
 async function tokenRequest(
-  baseUrl: string,
+  tokenEndpoint: string,
   body: URLSearchParams,
   dpopProof?: string,
   dpopRotateProof?: string,
 ): Promise<TokenRequestOutcome> {
   let response: Response;
   try {
-    response = await fetch(`${baseUrl}/oauth/token`, {
+    response = await fetch(tokenEndpoint, {
       method: 'POST',
       redirect: 'error',
       headers: buildTokenHeaders(dpopProof, dpopRotateProof),
@@ -887,7 +886,7 @@ async function tokenRequest(
   } catch (err) {
     const detail = err instanceof Error ? err.message : 'Network error';
     const error = OAUTH_NETWORK_ERROR(detail);
-    TRANSPORT_FAILURES.add(error);
+    if (!isRequestNeverSent(err)) TRANSPORT_FAILURES.add(error);
     return { result: { ok: false, error } };
   }
 

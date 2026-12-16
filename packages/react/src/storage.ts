@@ -10,6 +10,12 @@
  * All adapters are SSR-safe: fall back to memoryStorageAdapter if window is unavailable.
  */
 
+/**
+ * Where the refresh token is kept. `getItem` must return exactly the string the last `setItem`
+ * for that key stored, once `setItem` has resolved: the SDK reads a rotated refresh token back
+ * after writing it, and a value that does not come back unchanged (transformed, or written later)
+ * counts as not stored, so the token is erased and the session lasts until its access token expires.
+ */
 export interface TokenStorage {
   getItem(key: string): string | null | Promise<string | null>;
   setItem(key: string, value: string): void | Promise<void>;

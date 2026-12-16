@@ -30,18 +30,17 @@ import type {
   AuthError,
   AuthEvent,
   AuthMachineState,
-  AuthorizationEndpointCache,
   HttpClient,
   Locale,
   MachineAction,
   MachineSnapshot,
   OAuthTokenResponse,
+  TokenRequest,
   TokenResult,
   Translations,
   UserResource,
 } from '@rakomi/sdk-core';
 import {
-  createAuthorizationEndpointCache,
   createTranslator,
   EventLog,
   INITIAL_SNAPSHOT,
@@ -51,7 +50,8 @@ import {
 } from '@rakomi/sdk-core';
 
 import { type CeremonyLock, createCeremonyLock } from './internal/ceremony-lock.js';
-import { createDpopSession, type DpopSession } from './internal/dpop-session.js';
+import { withSignInProofs } from './internal/dpop-http.js';
+import { createDpopSession, type DpopSession, type IssuanceHandle } from './internal/dpop-session.js';
 import { createRnHttpClient } from './internal/http-client.js';
 import {
   MAX_OFFLINE_MAX_AGE_MS,
@@ -137,7 +137,11 @@ export interface RakomiProviderProps {
   locale?: Locale;
   /** Translation overrides — merged onto locale dictionary. */
   translations?: Partial<Translations>;
-  /** Override the OAuth token endpoint. Default: `<baseUrl>/oauth/token`. */
+  /**
+   * Override the OAuth token endpoint (the browser sign-in's code exchange and a client session's
+   * refresh). Default: the `token_endpoint` of the issuer's discovery document, whose `issuer` must
+   * equal `issuer`; it is never built from `baseUrl`.
+   */
   tokenEndpoint?: string;
   /** Tenant identifier for storage-key derivation. Defaults to `publishableKey`. */
   tenantId?: string;
@@ -154,13 +158,6 @@ interface RakomiContextValue {
   browserPreferEphemeralSession: boolean;
   adapter: NativeAuthAdapter;
   http: HttpClient;
-  /**
-   * Resolves the REAL `authorization_endpoint` a top-level browser navigation must target — the
-   * issuer's routing host (`baseUrl`) is not always the host that renders the hosted login UI.
-   * `<SignIn>`/`startSocialSignIn` callers MUST resolve this before building the authorize URL; a
-   * plain `${baseUrl}/oauth/authorize` string is a JSON API response, not a login form.
-   */
-  authorizationEndpointCache: AuthorizationEndpointCache;
   snapshot: MachineSnapshot;
   state: AuthMachineState;
   isSignedIn: boolean;
@@ -177,7 +174,7 @@ interface RakomiContextValue {
   /** `useVerifyAccessToken()` delegates here — offline verification against the configured issuer. */
   verifyAccessToken: (token: string) => Promise<VerifyAccessTokenResult>;
   /** `useAuth().getToken` delegates here — reads in-memory access token, refreshes if stale. */
-  getToken: () => Promise<TokenResult>;
+  getToken: (request?: TokenRequest) => Promise<TokenResult>;
   /**
  * Issue a one-time submit nonce — required to call `submitOAuthTokens`.
  * gates the consumer-facing tokens-write surface.
@@ -206,7 +203,13 @@ interface RakomiContextValue {
  * re-presents the bound key. `undefined` when the adapter has no native prover.
  */
   dpopSession?: DpopSession;
+  beginSignIn: () => SignInScope;
   passkeyCeremonyLock: CeremonyLock;
+}
+
+export interface SignInScope {
+  http: HttpClient;
+  issuance: IssuanceHandle | undefined;
 }
 
 const RakomiContext = createContext<RakomiContextValue | null>(null);
@@ -270,23 +273,6 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
 
   const http = useMemo(() => createRnHttpClient({ baseUrl: props.baseUrl }), [props.baseUrl]);
 
-  const authorizationEndpointCache = useMemo(
-    () =>
-      createAuthorizationEndpointCache({
-        fetchDiscoveryDocument: async () => {
-          const response = await http.fetch('/.well-known/openid-configuration', {
-            method: 'GET',
-            headers: { Accept: 'application/json' },
-          });
-          if (!response.ok) {
-            throw new Error(`discovery fetch failed: HTTP ${response.status}`);
-          }
-          return response.json();
-        },
-      }),
-    [http],
-  );
-
   const events = useMemo(() => new EventLog(props.onEvent), [props.onEvent]);
 
   const [snapshot, dispatch] = useReducer(reduce, INITIAL_SNAPSHOT);
@@ -309,13 +295,20 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
     });
   }, [adapter, props.baseUrl, events]);
 
+  const beginSignIn = useMemo(
+    () => (): SignInScope => {
+      if (!dpopSession) return { http, issuance: undefined };
+      const issuance = dpopSession.beginIssuance();
+      return { http: withSignInProofs(http, dpopSession, issuance), issuance };
+    },
+    [http, dpopSession],
+  );
+
   const runtime = useMemo(() => {
-    const tokenEndpoint = props.tokenEndpoint
-      ?? `${(props.baseUrl ?? '').replace(/\/$/, '')}/oauth/token`;
     return new TokenRuntime({
       clientId: props.publishableKey,
       tenantId: props.tenantId ?? props.publishableKey,
-      tokenEndpoint,
+      tokenEndpoint: props.tokenEndpoint,
       baseUrl: props.baseUrl,
       expectedIssuer: issuer,
       expectedAudience: audience,
@@ -329,6 +322,7 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
       biometricPrompt: props.biometricPrompt ?? 'Authenticate to continue',
       dispatch,
       dpopSession,
+      isOffline: async () => !(await adapter.connectivity.isConnected()),
       onEvent: ({ type, metadata }) => {
         if (type === 'biometric_failed') {
           events.push({ type: 'biometric_failed', severity: 'warning', metadata });
@@ -338,7 +332,7 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
           events.push({ type: 'refresh_started', severity: 'info', metadata });
         } else if (type === 'refresh_succeeded') {
           events.push({ type: 'refresh_succeeded', severity: 'info', metadata });
-        } else if (type === 'refresh_failed') {
+        } else if (type === 'refresh_failed' || type === 'dpop_refresh_failed') {
           events.push({ type: 'refresh_failed', severity: 'warning', metadata });
         }
       },
@@ -448,7 +442,7 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
     [events, runtime, adapter, ephemeral, postLogoutRedirectUri, endSessionTimeoutMs, props.publishableKey],
   );
 
-  const getToken = useMemo(() => () => runtime.getToken(), [runtime]);
+  const getToken = useMemo(() => (request?: TokenRequest) => runtime.getToken(request), [runtime]);
 
   const verifyAccessToken = useMemo(() => (token: string) => runtime.verifyAccessToken(token), [runtime]);
 
@@ -458,11 +452,12 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
         const error: AuthError = { code: 'CSRF_MISMATCH', message: 'Submit nonce missing or expired' };
         events.push({ type: 'sign_in_failed', severity: 'security', error });
         dispatch({ type: 'SIGN_IN_FAILED', error });
+        if (dpopSession) dpopSession.rollbackIssuance(dpopSession.issuanceFor(tokens.access_token));
         return { ok: false, error };
       }
       return runtime.submitSignIn(tokens, options);
     },
-    [runtime, events],
+    [runtime, events, dpopSession],
   );
 
   const beginAuthFlow = useMemo(() => () => runtime.beginAuthFlow(), [runtime]);
@@ -476,7 +471,7 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
       browserPreferEphemeralSession: props.browserPreferEphemeralSession ?? true,
       adapter,
       http,
-      authorizationEndpointCache,
+      beginSignIn,
       snapshot,
       state: snapshot.state,
       isSignedIn: projectionIsSignedIn(snapshot),
@@ -493,7 +488,7 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
       beginAuthFlow,
       dpopSession,
     }),
-    [adapter, http, authorizationEndpointCache, snapshot, events, props.publishableKey, props.baseUrl, issuer, props.redirectUri, props.browserPreferEphemeralSession, props.locale, translate, signOut, getToken, verifyAccessToken, submitOAuthTokens, beginAuthFlow, dpopSession, passkeyCeremonyLock],
+    [adapter, http, beginSignIn, snapshot, events, props.publishableKey, props.baseUrl, issuer, props.redirectUri, props.browserPreferEphemeralSession, props.locale, translate, signOut, getToken, verifyAccessToken, submitOAuthTokens, beginAuthFlow, dpopSession, passkeyCeremonyLock],
   );
 
   return <RakomiContext.Provider value={value}>{props.children}</RakomiContext.Provider>;

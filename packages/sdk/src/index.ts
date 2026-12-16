@@ -24,13 +24,7 @@ export {
   startDeviceAuthorization,
 } from './device.js';
 export type { ResolveAuthorizationEndpointOptions } from './discovery.js';
-export {
-  deriveAuthorizationEndpointFallback,
-  discoveryIssuerMatchesBaseUrl,
-  invalidateAuthorizationEndpointCache,
-  resolveAuthorizationEndpoint,
-  UntrustedDiscoveryIssuerError,
-} from './discovery.js';
+export { resolveAuthorizationEndpoint, resolveRevocationEndpoint } from './discovery.js';
 export type { ErrorCode } from './errors.js';
 export {
   ACCOUNT_LINKING_IDENTITY_NOT_FOUND,
@@ -72,8 +66,9 @@ export {
   LOGOUT_TOKEN_SESSION_MISMATCH,
   MfaStepUpRequiredError,
   MfaStepUpUnavailableError,
-  OAUTH_AUTHORIZATION_ENDPOINT_UNRESOLVED,
-  OAUTH_DISCOVERY_UNTRUSTED_ISSUER,
+  OAUTH_DISCOVERY_UNAVAILABLE,
+  OAUTH_DISCOVERY_UNTRUSTED,
+  OAUTH_ENDPOINT_MISSING,
   OAUTH_INVALID_CLIENT,
   OAUTH_INVALID_GRANT,
   OAUTH_INVALID_REQUEST,

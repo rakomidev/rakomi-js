@@ -316,6 +316,12 @@ export interface PasskeyError {
    * offline queue. The identity is reused; neither the throwing convention nor the class is.
    */
   cause?: PasskeyErrorCause;
+  /**
+   * Set when a passkey sign-in was refused after the server had issued a session, and the logout of
+   * that session was NOT sent because the headers presenting its access token could not be built (a
+   * DPoP proof). The session then lives until it expires. The value is the reason.
+   */
+  sessionNotEnded?: string;
 }
 
 /** Tokens returned by a successful assertion, mirroring the SDK's existing token bundle. */

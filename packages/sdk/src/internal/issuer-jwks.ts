@@ -93,33 +93,3 @@ export async function resolveIssuerJwksUri(
 ): Promise<string> {
   return extractJwksUri((await firstDiscoveryDocument(issuer, discoveryOrigin, fetchImpl)).document, issuer);
 }
-
-/**
- * Resolve the RFC 7009 `revocation_endpoint` of `issuer` from its discovery document (RFC 8414
- * §2), whose `issuer` must equal the expected one exactly. `undefined` when the document names
- * none. The endpoint must be on the origin the document was read from (the client's credentials
- * go there), and https; plain http only on localhost / 127.0.0.1, which the same-origin rule allows
- * only for a document read from that loopback origin. Anything else throws, so no token is sent.
- */
-export async function resolveIssuerRevocationEndpoint(
-  issuer: string,
-  discoveryOrigin?: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<string | undefined> {
-  const found = await firstDiscoveryDocument(issuer, discoveryOrigin, fetchImpl);
-  const doc = (found.document ?? {}) as { issuer?: unknown; revocation_endpoint?: unknown };
-  if (typeof doc.issuer !== 'string' || doc.issuer !== issuer) {
-    throw new IssuerMismatchError(
-      `discovery document issuer ${JSON.stringify(doc.issuer)} does not equal the expected issuer "${issuer}"`,
-    );
-  }
-  if (typeof doc.revocation_endpoint !== 'string' || doc.revocation_endpoint.length === 0) return undefined;
-  const endpoint = new URL(doc.revocation_endpoint);
-  if (endpoint.username !== '' || endpoint.password !== '' || endpoint.origin !== new URL(found.url).origin) {
-    throw new Error(`revocation_endpoint for "${issuer}" is not on the origin of its discovery document`);
-  }
-  if (!isHttpsOrLocalhost(endpoint)) {
-    throw new Error(`revocation_endpoint for "${issuer}" must use https`);
-  }
-  return endpoint.toString();
-}

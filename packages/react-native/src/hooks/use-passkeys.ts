@@ -24,13 +24,13 @@
  *    tests). If it is absent the hook is fail-closed: `isSupported: false`, and every action returns a
  *    terminal `PASSKEY_NOT_SUPPORTED` — never a silent no-op, and never an optimistic `true`.
  *
- * ## Bearer, not DPoP
+ * ## DPoP
  *
- * The passkey legs authenticate with a **Bearer** access token. If you have enabled DPoP for this
- * app, the passkey management calls are the one family that does not present a proof — they are
- * bearer-authenticated like the rest of the `/v1/passkeys/*` surface. Treat a leaked passkey access
- * token with the same seriousness as any bearer credential (RFC 6750 §5.3: it is a bearer secret; do
- * not log it, do not put it in a URL).
+ * With a `dpopProver` wired, `signInWithPasskey` presents a DPoP proof at `assert-finish` (RFC 9449), so
+ * the session is bound to the app's key. Every later passkey call (step-up, register, list, rename,
+ * delete) presents the access token through `getToken({ method, url })`: `Authorization: DPoP` and a
+ * fresh proof for that request, or `Bearer` for a session that is not bound. If the proof cannot be
+ * built the call fails with `PASSKEY_REQUEST_FAILED` and nothing is sent.
  *
  * ## What this hook never does
  *
@@ -63,10 +63,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   assertPasskey,
   type AssertPasskeyResult,
+  type AuthHeadersProvider,
   decodeJwtPayload,
   decodeUser,
   deletePasskey as deletePasskeyCore,
   type DeletePasskeyResult,
+  endRefusedSession,
   listPasskeys as listPasskeysCore,
   type ListPasskeysResult,
   type OAuthTokenResponse,
@@ -84,6 +86,7 @@ import {
 } from '@rakomi/sdk-core';
 
 import { useRakomiContext } from '../context.js';
+import { presentIssuedToken } from '../internal/dpop-http.js';
 
 export interface UsePasskeysOptions {
   /**
@@ -156,7 +159,12 @@ const CEREMONY_ACTIONS: ReadonlySet<ActionKey> = new Set<ActionKey>(['signIn', '
 type ResultLike = { ok: true } | { ok: false; error: PasskeyError };
 
 interface Session {
-  accessToken: string;
+  /**
+   * Presents the session's access token on one request: `getToken({ method, url })`, so a DPoP-bound
+   * session sends `Authorization: DPoP` and a proof for exactly that request, and any other session
+   * sends `Bearer`. A token that cannot be presented rejects (the request is not sent).
+   */
+  authHeaders: AuthHeadersProvider;
   userId: string;
 }
 
@@ -209,6 +217,8 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
     beginAuthFlow,
     submitOAuthTokens,
     passkeyCeremonyLock,
+    dpopSession,
+    beginSignIn,
   } = ctx;
 
   const [isSupported, setIsSupported] = useState<boolean | null>(null);
@@ -316,7 +326,12 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
 
     const user = decodeUser(token.token);
     if (user === null) return expired();
-    return { accessToken: token.token, userId: user.id };
+    const authHeaders: AuthHeadersProvider = async (method, url) => {
+      const presented = await getToken({ method, url });
+      if (!presented.ok) throw new Error('message' in presented.error ? presented.error.message : presented.error.code);
+      return presented.headers;
+    };
+    return { authHeaders, userId: user.id };
   }, [getToken]);
 
   /**
@@ -381,7 +396,7 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
   }, []);
 
   const sessionFailure = (session: Session | PasskeyError): session is PasskeyError =>
-    !('accessToken' in session);
+    !('authHeaders' in session);
 
   /**
    * Sign in, then CONFIRM the session actually exists.
@@ -396,20 +411,25 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
     (input: SignInWithPasskeyInput = {}): Promise<AssertPasskeyResult> => {
       if (adapter === undefined) return unsupported();
       return runAction<AssertPasskeyResult>('signIn', busyResult('sign-in'), async (signal) => {
+        const scope = beginSignIn();
         const result = await assertPasskey({
-          http,
+          http: scope.http,
           baseUrl,
           clientId: publishableKey,
           adapter,
           ...(input.userHandle === undefined ? {} : { userHandle: input.userHandle }),
           signal,
         });
-        if (!result.ok) return result;
+        const proofFailed = scope.issuance !== undefined && dpopSession?.takeProofFailure(scope.issuance) === true;
+        if (!result.ok) {
+          if (scope.issuance !== undefined) dpopSession?.rollbackIssuance(scope.issuance);
+          return proofFailed ? { ok: false, error: passkeyError('PASSKEY_REQUEST_FAILED', 'dpop_prover_unavailable') } : result;
+        }
 
-        const failed = (message: string): AssertPasskeyResult => ({
-          ok: false,
-          error: passkeyError('PASSKEY_REQUEST_FAILED', message),
-        });
+        const failed = (message: string, extra?: { sessionNotEnded?: string }): AssertPasskeyResult => {
+          if (scope.issuance !== undefined) dpopSession?.rollbackIssuance(scope.issuance);
+          return { ok: false, error: { ...passkeyError('PASSKEY_REQUEST_FAILED', message), ...extra } };
+        };
 
         let nonce: string;
         try {
@@ -425,8 +445,15 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
         const tokens: OAuthTokenResponse = result.tokens;
 
         if (nativeAdapter.dpopProver !== undefined && tokens.token_type !== 'DPoP') {
+          const notEnded = await endRefusedSession(
+            http,
+            baseUrl,
+            tokens.access_token,
+            presentIssuedToken(dpopSession, nativeAdapter.crypto),
+          );
           return failed(
             'the passkey was accepted but the session was refused: this app is configured for sender-constrained (DPoP) sessions, and the passkey sign-in returned an unbound bearer session. Storing it would silently downgrade the app\u2019s security posture.',
+            notEnded === undefined ? undefined : { sessionNotEnded: notEnded },
           );
         }
 
@@ -467,6 +494,8 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
       adapter,
       baseUrl,
       beginAuthFlow,
+      dpopSession,
+      beginSignIn,
       busyResult,
       getToken,
       http,
@@ -486,7 +515,7 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
         http,
         baseUrl,
         clientId: publishableKey,
-        accessToken: session.accessToken,
+        authHeaders: session.authHeaders,
         adapter,
         signal,
       });
@@ -503,7 +532,7 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
           http,
           baseUrl,
           clientId: publishableKey,
-          accessToken: session.accessToken,
+          authHeaders: session.authHeaders,
           stepUpToken: input.stepUpToken,
           adapter,
           ...(input.nickname === undefined ? {} : { nickname: input.nickname }),
@@ -526,7 +555,7 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
             http,
             baseUrl,
             clientId: publishableKey,
-            accessToken: session.accessToken,
+            authHeaders: session.authHeaders,
             stepUpToken: input.stepUpToken,
             userId: session.userId,
             signal,
@@ -551,7 +580,7 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
             http,
             baseUrl,
             clientId: publishableKey,
-            accessToken: session.accessToken,
+            authHeaders: session.authHeaders,
             stepUpToken: input.stepUpToken,
             userId: session.userId,
             passkeyId: input.passkeyId,
@@ -581,7 +610,7 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
             http,
             baseUrl,
             clientId: publishableKey,
-            accessToken: session.accessToken,
+            authHeaders: session.authHeaders,
             stepUpToken: input.stepUpToken,
             userId: session.userId,
             passkeyId: input.passkeyId,

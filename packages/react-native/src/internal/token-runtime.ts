@@ -30,6 +30,7 @@ import { jwtVerify } from 'jose';
 import {
   ALLOWED_SIGNING_ALGORITHMS,
   type AuthError,
+  base64url,
   createIssuerJwksUriResolver,
   createJwksCache,
   decodeSession,
@@ -53,6 +54,7 @@ import {
   refreshRetryOnceTriggerOf,
   refreshWithOneImmediateRetry,
   type SessionResource,
+  type TokenRequest,
   type TokenResult,
   type UserResource,
 } from '@rakomi/sdk-core';
@@ -60,7 +62,11 @@ import {
 import type { BiometricGate } from '../native/types.js';
 import { type DpopRefreshError, refreshWithDpop } from './dpop-refresh.js';
 import type { DpopSession } from './dpop-session.js';
-import { isHttpsOrLocalhost } from './https-endpoint.js';
+import {
+  DISCOVERY_UNAVAILABLE,
+  type DiscoveryEndpointName,
+  readDiscoveryDocument,
+} from './issuer-discovery.js';
 
 function originOf(url: string): string | undefined {
   try {
@@ -70,11 +76,21 @@ function originOf(url: string): string | undefined {
   }
 }
 
+/**
+ * `value` without its trailing `=` padding, by a linear scan: the regex `/=+$/` backtracks in
+ * polynomial time on a long run of `=` followed by another character (js/polynomial-redos).
+ */
+function withoutPadding(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 61) end--;
+  return value.slice(0, end);
+}
+
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!);
   const std = btoa(binary);
-  return std.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return withoutPadding(std).replace(/\+/g, '-').replace(/\//g, '_');
 }
 
 /**
@@ -148,6 +164,7 @@ const SIGN_OUT_MAX_RETRY_AFTER_MS = 5000;
 export interface IssuerMetadata {
   revocationEndpoint?: string;
   endSessionEndpoint?: string;
+  tokenEndpoint?: string;
 }
 
 /** The server side of a sign-out. */
@@ -196,6 +213,9 @@ function retryAfterMsOf(header: string | null): number | undefined {
 /** A sign-in storage step that failed for a named reason (the sign-in fails with it). */
 class SignInStorageError extends Error {}
 
+/** Every endpoint of the discovery document the SDK calls: one that is not https refuses the document whole. */
+const DISCOVERY_ENDPOINT_FIELDS: readonly DiscoveryEndpointName[] = ['authorization_endpoint', 'token_endpoint', 'revocation_endpoint', 'end_session_endpoint'];
+
 class SignOutAttemptError extends Error {
   constructor(readonly authError: AuthError, readonly retryable: boolean) {
     super(getErrorMessage(authError));
@@ -205,7 +225,12 @@ class SignOutAttemptError extends Error {
 export interface TokenRuntimeOptions {
   clientId: string;
   tenantId: string;
-  tokenEndpoint: string;
+  /**
+   * The OAuth token endpoint a client session refreshes at. Default: the `token_endpoint` of the
+   * expected issuer's discovery document, whose `issuer` must equal `expectedIssuer`; never built
+   * from `baseUrl`. When it cannot be resolved nothing is sent and the refresh token is kept.
+   */
+  tokenEndpoint?: string;
   /**
    * RFC 7009 revocation endpoint used at sign-out. Default: the `revocation_endpoint` of the
    * expected issuer's discovery document; never a guessed URL.
@@ -226,7 +251,7 @@ export interface TokenRuntimeOptions {
   /**
    * The consumer-configured API base URL (same value passed to `<RakomiProvider baseUrl>`). Signing
    * keys of a platform-hosted issuer are discovered from this deployment; it never names the issuer.
-   * Default: `tokenEndpoint`'s origin.
+   * Default: `tokenEndpoint`'s origin, when one is given.
    */
   baseUrl?: string;
   /**
@@ -259,6 +284,11 @@ export interface TokenRuntimeOptions {
  * logged-in session (one native keypair); never shared across sessions.
  */
   dpopSession?: DpopSession;
+  /**
+   * Reads the device connectivity flag before a refresh is sent (`true` = offline). A refresh that fails while the
+   * device was offline never left: the session and the refresh token are kept and retried later.
+   */
+  isOffline?: () => Promise<boolean>;
   /** Optional sink for retry telemetry / observability. */
   onEvent?: (event: { type: 'network_retry' | 'refresh_started' | 'refresh_succeeded' | 'refresh_failed' | 'biometric_failed' | 'dpop_refresh_failed'; metadata?: Record<string, unknown> }) => void;
   /** Time source — injected for tests. Default: Date.now. */
@@ -272,9 +302,12 @@ export interface TokenRuntimeOptions {
 export class TokenRuntime {
   private readonly clientId: string;
   private readonly tenantId: string;
-  private readonly tokenEndpoint: string;
+  private readonly explicitTokenEndpoint: string | undefined;
   private readonly explicitRevocationEndpoint: string | undefined;
   private readonly logoutEndpoint: string | undefined;
+  private refreshSlotUntrusted = false;
+  private untrustedMarkerKeyResolved: string | undefined;
+  private untrustedMarkerMaybeStored = true;
   private readonly firstPartyRefreshEndpoint: string | undefined;
   private readonly signOutBackoffMs: readonly number[];
   private issuerMetadataCached: IssuerMetadata | null = null;
@@ -315,6 +348,9 @@ export class TokenRuntime {
   private signOutsInProgress = 0;
   private refreshAttempts = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Ends the session when the access token expires after a refresh whose outcome is unknown. */
+  private expiryEndTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly isOffline: (() => Promise<boolean>) | undefined;
   private destroyed = false;
 
   private lastRefreshError: AuthError | null = null;
@@ -329,7 +365,7 @@ export class TokenRuntime {
   constructor(options: TokenRuntimeOptions) {
     this.clientId = options.clientId;
     this.tenantId = options.tenantId;
-    this.tokenEndpoint = options.tokenEndpoint;
+    this.explicitTokenEndpoint = options.tokenEndpoint;
     this.storage = options.storage;
     this.http = options.http;
     this.crypto = options.crypto;
@@ -339,12 +375,13 @@ export class TokenRuntime {
     this.biometricPrompt = options.biometricPrompt ?? 'Authenticate to continue';
     this.dispatch = options.dispatch;
     this.dpopSession = options.dpopSession;
+    this.isOffline = options.isOffline;
     this.emitEvent = options.onEvent;
     this.now = options.now ?? Date.now;
     this.setTimeoutFn = options.setTimeout ?? globalThis.setTimeout.bind(globalThis);
     this.clearTimeoutFn = options.clearTimeout ?? globalThis.clearTimeout.bind(globalThis);
     this.explicitJwksUri = options.jwksUri;
-    this.deploymentBaseUrl = options.baseUrl ?? originOf(options.tokenEndpoint);
+    this.deploymentBaseUrl = options.baseUrl ?? (options.tokenEndpoint === undefined ? undefined : originOf(options.tokenEndpoint));
     const apiBase = this.deploymentBaseUrl?.replace(/\/$/, '');
     this.explicitRevocationEndpoint = options.revocationEndpoint;
     this.signOutBackoffMs = options.signOutBackoffMs ?? SIGN_OUT_BACKOFF_MS;
@@ -457,8 +494,8 @@ export class TokenRuntime {
 
     if (this.currentUser && this.currentUser.id !== user.id) {
       if (source === 'sign_in') this.lastSignInError = { code: 'SIGN_IN_FAILED', message: 'session_mismatch' };
-      await this.endSession({ code: 'SIGN_IN_FAILED', message: 'session_mismatch on token set' });
       await this.endIssuedTokens(response, kind);
+      await this.endSession({ code: 'SIGN_IN_FAILED', message: 'session_mismatch on token set' });
       return false;
     }
 
@@ -495,6 +532,15 @@ export class TokenRuntime {
             await this.storage.setItem(kindKey, kind ?? 'first_party', { keychainAccessible: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY' });
             try {
               try {
+                await this.storage.removeItem(await this.resolveDpopBindingKey());
+                if (this.dpopSession?.isBound === true) {
+                  const jkt = this.dpopSession.boundJkt ?? (await this.dpopSession.jktHint());
+                  await this.storage.setItem(await this.resolveDpopBindingKey(), JSON.stringify({ jkt }), { keychainAccessible: 'AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY' });
+                }
+              } catch {
+                throw new SignInStorageError('dpop_binding_not_stored');
+              }
+              try {
                 await this.storage.removeItem(await this.resolveIdTokenKey());
               } catch {
                 throw new SignInStorageError('id_token_not_cleared');
@@ -505,9 +551,11 @@ export class TokenRuntime {
                   requireAuthentication: this.biometricEnabled,
                   authenticationPrompt: this.biometricEnabled ? this.biometricPrompt : undefined,
                 });
+                await this.trustRefreshSlot();
               }
             } catch (err) {
               await this.storage.removeItem(kindKey).catch(() => undefined);
+              await this.removeDpopBinding();
               throw err;
             }
           } else if (refreshToken !== null) {
@@ -516,7 +564,9 @@ export class TokenRuntime {
               requireAuthentication: this.biometricEnabled,
               authenticationPrompt: this.biometricEnabled ? this.biometricPrompt : undefined,
             });
+            await this.trustRefreshSlot();
           }
+          if (source !== 'sign_in' && this.dpopSession && !this.dpopSession.isBound) await this.removeDpopBinding();
           if (refreshToken !== null) {
             if (sessionEpoch === this.sessionEpoch) this.heldRefreshToken = refreshToken;
           }
@@ -566,7 +616,17 @@ export class TokenRuntime {
    * that overtook it) is a failure: `SIGN_IN_FAILED` was dispatched where the caller must report it.
    */
   async submitSignIn(response: OAuthTokenResponse, options: { browserSignIn?: boolean } = {}): Promise<SignInSubmitResult> {
-    if (await this.setTokens(response, 'sign_in', this.sessionEpoch, options)) return { ok: true };
+    const dpop = this.dpopSession;
+    const issuance = dpop?.issuanceFor(response.access_token);
+    if (dpop && issuance) {
+      if (response.token_type === 'DPoP') await dpop.observeIssuance(issuance, response.access_token, 'DPoP', true);
+      else dpop.noteIssuanceUnbound(issuance, response.access_token);
+    }
+    if (await this.setTokens(response, 'sign_in', this.sessionEpoch, options)) {
+      if (dpop && issuance) dpop.settleIssuance(issuance);
+      return { ok: true };
+    }
+    if (dpop && issuance) dpop.rollbackIssuance(issuance);
     return { ok: false, error: this.lastSignInError ?? { code: 'SIGN_IN_FAILED', message: 'sign_in_not_stored' } };
   }
 
@@ -574,11 +634,11 @@ export class TokenRuntime {
    * Public token getter — returns a `TokenResult` shape compatible with `useAuth().getToken`.
    * Refreshes proactively if within the refresh buffer; deduplicates concurrent callers.
    */
-  getToken = async (): Promise<TokenResult> => {
+  getToken = async (request?: TokenRequest): Promise<TokenResult> => {
     const valid = this.getValidAccessToken();
     if (valid) {
       const expiresIn = Math.max(0, Math.floor(((this.expiresAtMs ?? 0) - this.now()) / 1000));
-      return { ok: true, token: valid, tokenType: 'Bearer', headers: {}, expiresIn };
+      return this.tokenResult(valid, expiresIn, request);
     }
     const success = await this.performRefresh();
     if (!success || !this.accessToken || this.expiresAtMs === null) {
@@ -588,8 +648,30 @@ export class TokenRuntime {
       };
     }
     const expiresIn = Math.max(0, Math.floor((this.expiresAtMs - this.now()) / 1000));
-    return { ok: true, token: this.accessToken, tokenType: 'Bearer', headers: {}, expiresIn };
+    return this.tokenResult(this.accessToken, expiresIn, request);
   };
+
+  /**
+   * A DPoP-bound session's access token is presented as `DPoP` with a proof for the request that carries its `ath`
+   * (RFC 9449 §4.2, §7.1); the server refuses it as `Bearer`. A proof that cannot be built is an error, never a
+   * `Bearer` fallback.
+   */
+  private async tokenResult(token: string, expiresIn: number, request: TokenRequest | undefined): Promise<TokenResult> {
+    const dpop = this.dpopSession;
+    if (dpop?.isBound !== true) {
+      const headers: Record<string, string> = request === undefined ? {} : { Authorization: `Bearer ${token}` };
+      return { ok: true, token, tokenType: 'Bearer', headers, expiresIn };
+    }
+    if (request === undefined) return { ok: true, token, tokenType: 'DPoP', headers: {}, expiresIn };
+    let proof: string;
+    try {
+      const ath = base64url(await this.crypto.digestSha256(new TextEncoder().encode(token)));
+      proof = await dpop.resolveProof(request.method.toUpperCase(), request.url, { ath });
+    } catch {
+      return { ok: false, error: { code: 'INVALID_CONFIG', message: 'dpop_prover_unavailable' } };
+    }
+    return { ok: true, token, tokenType: 'DPoP', headers: { Authorization: `DPoP ${token}`, DPoP: proof }, expiresIn };
+  }
 
   /**
    * Try to restore session from persisted refresh token. Called once on Provider mount.
@@ -667,6 +749,7 @@ export class TokenRuntime {
     const taken = this.withRefreshSlot(async (key) => {
       const idSlot = await this.takeIdToken();
       const kind = await this.takeSessionKind();
+      await this.removeDpopBinding();
       let stored: string | null = null;
       let unreadable = false;
       if (readStored) {
@@ -681,10 +764,7 @@ export class TokenRuntime {
           unreadable = true;
         }
       }
-      try {
-        await this.storage.removeItem(key);
-      } catch {
-      }
+      await this.eraseRefreshSlot(key);
       return { stored, idSlot, kind, unreadable };
     });
     let refreshToken: string | null = null;
@@ -715,6 +795,7 @@ export class TokenRuntime {
         if (!alreadyEnded && server.serverSession !== 'not_confirmed' && late.outcome.serverSession !== 'none') server = late.outcome;
       }
     }
+    if (this.sessionEpoch === endedEpoch + 1) await this.dropDpopBinding();
     const idToken = idSlot === BROWSER_SIGN_IN_WITHOUT_ID_TOKEN ? null : idSlot;
     return { ...server, idToken, browserSignIn: idSlot !== null };
   }
@@ -742,6 +823,28 @@ export class TokenRuntime {
     await this.endSession(error);
   }
 
+  /**
+   * Erase the stored refresh token so it can never be presented again (a reuse revokes every session of the
+   * user): remove it; when the storage refuses, overwrite it with an empty value (read as "no token"). When
+   * neither works the value stays in storage: it is ignored until a sign-in writes a new token, by this runtime
+   * and, through a marker in its own slot, by a new one after a reload; the failure is reported as an event. Resolves whether the token is gone.
+   */
+  private async eraseRefreshSlot(slot: string): Promise<boolean> {
+    try {
+      await this.storage.removeItem(slot);
+      return true;
+    } catch {
+    }
+    try {
+      await this.storage.setItem(slot, '');
+      return true;
+    } catch {
+      await this.markRefreshSlotUntrusted();
+      this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'refresh_token_not_erased' } });
+      return false;
+    }
+  }
+
   /** End the stored session (see `clear()`); not an explicit end, a sign-in in progress goes on. */
   private async endSession(error?: AuthError): Promise<void> {
     this.stopSession();
@@ -749,10 +852,11 @@ export class TokenRuntime {
       await this.withRefreshSlot(async (key) => {
         await this.takeIdToken();
         await this.takeSessionKind();
-        await this.storage.removeItem(key);
+        await this.eraseRefreshSlot(key);
       });
     } catch {
     }
+    await this.dropDpopBinding();
     if (error) {
       this.dispatch({ type: 'REFRESH_REVOKED', error });
     } else {
@@ -779,6 +883,10 @@ export class TokenRuntime {
     if (this.retryTimer) {
       this.clearTimeoutFn(this.retryTimer);
       this.retryTimer = null;
+    }
+    if (this.expiryEndTimer) {
+      this.clearTimeoutFn(this.expiryEndTimer);
+      this.expiryEndTimer = null;
     }
   }
 
@@ -844,6 +952,102 @@ export class TokenRuntime {
     return this.sessionKindKeyResolved;
   }
 
+  private dpopBindingKeyResolved: string | null = null;
+
+  private async resolveDpopBindingKey(): Promise<string> {
+    if (this.dpopBindingKeyResolved) return this.dpopBindingKeyResolved;
+    this.dpopBindingKeyResolved = await deriveTenantStorageKey(this.crypto, `${this.tenantId}\u0000dpop_binding`, 'session_kind');
+    return this.dpopBindingKeyResolved;
+  }
+
+  private async resolveUntrustedMarkerKey(): Promise<string> {
+    if (this.untrustedMarkerKeyResolved) return this.untrustedMarkerKeyResolved;
+    this.untrustedMarkerKeyResolved = await deriveTenantStorageKey(this.crypto, `${this.tenantId}\u0000refresh_untrusted`, 'refresh_token');
+    return this.untrustedMarkerKeyResolved;
+  }
+
+  /** The refresh-token slot holds a consumed token: never present it, in this runtime or after a reload. */
+  private async markRefreshSlotUntrusted(): Promise<void> {
+    this.refreshSlotUntrusted = true;
+    this.untrustedMarkerMaybeStored = true;
+    try {
+      await this.storage.setItem(await this.resolveUntrustedMarkerKey(), '1');
+    } catch {
+    }
+  }
+
+  /** A new refresh token was stored: the slot is trusted again, and the stored marker goes. */
+  private async trustRefreshSlot(): Promise<void> {
+    this.refreshSlotUntrusted = false;
+    if (!this.untrustedMarkerMaybeStored) return;
+    try {
+      await this.storage.removeItem(await this.resolveUntrustedMarkerKey());
+      this.untrustedMarkerMaybeStored = false;
+    } catch {
+    }
+  }
+
+  /**
+   * Whether the refresh-token slot must not be presented: marked by this runtime, or by an earlier one (the stored
+   * marker; an unreadable marker counts as set). A stored marker gets one more try at erasing the slot.
+   */
+  private async refreshSlotIsUntrusted(slot: string): Promise<boolean> {
+    if (this.refreshSlotUntrusted) return true;
+    let marked: boolean;
+    try {
+      const value: unknown = await this.storage.getItem(await this.resolveUntrustedMarkerKey());
+      marked = typeof value === 'string' && value !== '';
+    } catch {
+      return true;
+    }
+    if (!marked) return false;
+    this.refreshSlotUntrusted = true;
+    this.untrustedMarkerMaybeStored = true;
+    try {
+      await this.storage.removeItem(slot);
+      await this.storage.removeItem(await this.resolveUntrustedMarkerKey());
+      this.untrustedMarkerMaybeStored = false;
+    } catch {
+    }
+    return true;
+  }
+
+  /** The persisted bound `jkt` of the stored session; `null` when none is recorded; `'unreadable'` when storage cannot say. */
+  private async readDpopBinding(): Promise<string | null | 'unreadable'> {
+    try {
+      const raw: unknown = await this.storage.getItem(await this.resolveDpopBindingKey());
+      if (raw === null || raw === undefined) return null;
+      if (typeof raw !== 'string') return 'unreadable';
+      const jkt = (JSON.parse(raw) as { jkt?: unknown } | null)?.jkt;
+      return typeof jkt === 'string' && jkt !== '' ? jkt : 'unreadable';
+    } catch {
+      return 'unreadable';
+    }
+  }
+
+  private async removeDpopBinding(): Promise<void> {
+    try {
+      await this.storage.removeItem(await this.resolveDpopBindingKey());
+    } catch {
+    }
+  }
+
+  /**
+   * The session ended: the DPoP binding is forgotten and the native key deleted, so a later session starts
+   * with a new key. A key that cannot be deleted is reported, never retried silently.
+   */
+  private async dropDpopBinding(): Promise<void> {
+    const dpop = this.dpopSession;
+    if (dpop === undefined) return;
+    dpop.end();
+    await this.removeDpopBinding();
+    try {
+      await dpop.deleteKey();
+    } catch {
+      this.emitEvent?.({ type: 'dpop_refresh_failed', metadata: { code: 'auth/dpop_key_delete_failed' } });
+    }
+  }
+
   /** The recorded kind of the stored session, or `null` (none recorded, or unreadable). */
   private async readSessionKind(): Promise<SessionKind | null> {
     try {
@@ -867,9 +1071,9 @@ export class TokenRuntime {
   private async takeIdToken(): Promise<string | null> {
     try {
       const key = await this.resolveIdTokenKey();
-      const value = await this.storage.getItem(key);
+      const value: unknown = await this.storage.getItem(key);
       await this.storage.removeItem(key);
-      return value !== null && value !== '' ? value : null;
+      return typeof value === 'string' && value !== '' ? value : null;
     } catch {
       return null;
     }
@@ -988,7 +1192,8 @@ export class TokenRuntime {
     if (dpop?.isBound === true) {
       let proof: string;
       try {
-        proof = await dpop.resolveProof('POST', endpoint);
+        const ath = base64url(await this.crypto.digestSha256(new TextEncoder().encode(accessToken)));
+        proof = await dpop.resolveProof('POST', endpoint, { ath });
       } catch {
         throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'dpop_prover_unavailable' }, false);
       }
@@ -1040,50 +1245,51 @@ export class TokenRuntime {
 
   /**
    * The expected issuer's discovery document, tried in the RFC 8414 then OpenID Connect form. Its
-   * `issuer` must equal the expected one; the revocation and end-session endpoints it names must be
-   * https (plain http only on localhost), or the document is refused whole.
+   * `issuer` must equal the expected one; the authorization, token, revocation and end-session
+   * endpoints it names must be https (plain http only on localhost), or the document is refused whole.
    */
   private async issuerMetadata(): Promise<IssuerMetadata> {
     if (this.issuerMetadataCached) return this.issuerMetadataCached;
     if (this.expectedIssuer === '') {
       throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'issuer_missing' }, false);
     }
-    let lastError: unknown = null;
-    for (const url of issuerDiscoveryUrls(this.expectedIssuer, discoveryOriginFor(this.expectedIssuer, this.deploymentBaseUrl))) {
-      let response: Response;
-      try {
-        response = await this.http.fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
-      } catch (err) {
-        lastError = err;
-        continue;
-      }
-      if (response.status === 404) continue;
-      if (!response.ok) {
-        lastError = new SignOutAttemptError({ code: 'NETWORK_ERROR', message: 'discovery_unavailable' }, true);
-        continue;
-      }
-      const doc = ((await response.json().catch(() => null)) ?? {}) as Record<string, unknown>;
-      const issuer = doc.issuer;
-      if (typeof issuer !== 'string' || issuer !== this.expectedIssuer) {
-        throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'discovery_untrusted' }, false);
-      }
-      const metadata: IssuerMetadata = {};
-      for (const [name, field] of [['revocation_endpoint', 'revocationEndpoint'], ['end_session_endpoint', 'endSessionEndpoint']] as const) {
-        const value = doc[name];
-        if (value === undefined || value === null) continue;
-        if (!isHttpsOrLocalhost(value)) {
-          throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'discovery_untrusted' }, false);
-        }
-        metadata[field] = value as string;
-      }
-      this.issuerMetadataCached = metadata;
-      return metadata;
-    }
-    if (lastError instanceof SignOutAttemptError) throw lastError;
-    throw new SignOutAttemptError(
-      { code: lastError === null ? 'INVALID_CONFIG' : 'NETWORK_ERROR', message: 'discovery_unavailable' },
-      lastError !== null,
+    const read = await readDiscoveryDocument(
+      this.http,
+      this.expectedIssuer,
+      issuerDiscoveryUrls(this.expectedIssuer, discoveryOriginFor(this.expectedIssuer, this.deploymentBaseUrl)),
+      DISCOVERY_ENDPOINT_FIELDS,
     );
+    if (!read.ok) {
+      throw new SignOutAttemptError(read.notFound ? { code: 'INVALID_CONFIG', message: 'discovery_unavailable' } : read.error, read.retryable);
+    }
+    const metadata: IssuerMetadata = {};
+    for (const [name, field] of [
+      ['revocation_endpoint', 'revocationEndpoint'],
+      ['end_session_endpoint', 'endSessionEndpoint'],
+      ['token_endpoint', 'tokenEndpoint'],
+    ] as const) {
+      const value = read.doc[name];
+      if (typeof value === 'string') metadata[field] = value;
+    }
+    this.issuerMetadataCached = metadata;
+    return metadata;
+  }
+
+  /**
+   * The token endpoint of a client session's refresh: the configured one, otherwise the
+   * `token_endpoint` of the expected issuer's discovery document. Names why there is none (the
+   * document cannot be read or trusted, or names none) instead of guessing a URL.
+   */
+  private async resolveTokenEndpoint(): Promise<{ endpoint: string } | { error: AuthError }> {
+    if (this.explicitTokenEndpoint !== undefined) return { endpoint: this.explicitTokenEndpoint };
+    try {
+      const metadata = await this.issuerMetadata();
+      if (metadata.tokenEndpoint === undefined) return { error: { code: 'INVALID_CONFIG', message: 'token_endpoint_missing' } };
+      return { endpoint: metadata.tokenEndpoint };
+    } catch (err) {
+      if (err instanceof SignOutAttemptError) return { error: err.authError };
+      return { error: DISCOVERY_UNAVAILABLE };
+    }
   }
 
   /**
@@ -1094,11 +1300,12 @@ export class TokenRuntime {
     const refreshToken = response.refresh_token || null;
     const accessToken = response.access_token || null;
     let outcome: ServerSignOutOutcome;
-    if (kind === 'client' && refreshToken === null) {
-      outcome =
-        accessToken === null
-          ? { serverSession: 'ended' }
-          : await this.withSignOutRetry(() => this.revokeOnce(accessToken, 'access_token'));
+    if (kind === 'client') {
+      const ended: ServerSignOutOutcome = { serverSession: 'ended' };
+      const refreshEnd = refreshToken === null ? ended : await this.withSignOutRetry(() => this.revokeOnce(refreshToken));
+      const accessEnd =
+        accessToken === null ? ended : await this.withSignOutRetry(() => this.revokeOnce(accessToken, 'access_token'));
+      outcome = refreshEnd.serverSession === 'ended' ? accessEnd : refreshEnd;
     } else {
       outcome = await this.endServerSession({ kind, refreshToken, accessToken });
     }
@@ -1160,6 +1367,7 @@ export class TokenRuntime {
             authenticationPrompt: this.biometricEnabled ? this.biometricPrompt : undefined,
           });
           if (epoch === this.sessionEpoch) this.heldRefreshToken = rotated;
+          await this.trustRefreshSlot();
           return true;
         });
       } catch {
@@ -1317,9 +1525,12 @@ export class TokenRuntime {
 
     let raw: string | null;
     let kind: SessionKind | null = null;
+    let persistedBinding: string | null | 'unreadable' = null;
     try {
       raw = await this.withRefreshSlot(async (key) => {
         kind = await this.readSessionKind();
+        persistedBinding = await this.readDpopBinding();
+        if (await this.refreshSlotIsUntrusted(key)) return null;
         return this.storage.getItem(key, {
           requireAuthentication: this.biometricEnabled,
           authenticationPrompt: this.biometricEnabled ? this.biometricPrompt : undefined,
@@ -1333,6 +1544,7 @@ export class TokenRuntime {
       return false;
     }
 
+    if (this.refreshSlotUntrusted) raw = null;
     if (!raw) {
       this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'no_refresh_token' } });
       return false;
@@ -1346,7 +1558,32 @@ export class TokenRuntime {
     }
     const refreshToken = raw.slice(REFRESH_TOKEN_PREFIX.length);
 
-    const endpoint = kind === 'client' ? this.tokenEndpoint : kind === 'first_party' ? this.firstPartyRefreshEndpoint : undefined;
+    if (persistedBinding !== null && this.dpopSession?.isBound !== true) {
+      const restored = this.dpopSession === undefined || persistedBinding === 'unreadable'
+        ? ('key_changed' as const)
+        : await this.dpopSession.restoreBound(persistedBinding);
+      if (restored !== 'bound') {
+        if (epoch !== this.sessionEpoch) return false;
+        const reason = restored === 'prover_failed' ? 'prover_failed' : 'jkt_mismatch';
+        this.emitEvent?.({ type: 'dpop_refresh_failed', metadata: { code: 'auth/dpop_key_lost', reason } });
+        this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'dpop_key_lost' } });
+        await this.clearIfCurrent(epoch, { code: 'REFRESH_FAILED', reason: 'revoked', message: `dpop_key_lost:${reason}` });
+        return false;
+      }
+    }
+
+    let endpoint: string | undefined;
+    if (kind === 'client') {
+      const resolved = await this.resolveTokenEndpoint();
+      if ('error' in resolved) {
+        if (epoch !== this.sessionEpoch) return false;
+        this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: resolved.error.code === 'INVALID_CONFIG' ? 'token_endpoint_unresolved' : 'discovery_unavailable' } });
+        return this.scheduleRetry(resolved.error, opts.duringRestore ?? false, epoch);
+      }
+      endpoint = resolved.endpoint;
+    } else if (kind === 'first_party') {
+      endpoint = this.firstPartyRefreshEndpoint;
+    }
     if (endpoint === undefined) {
       const message = kind === null ? 'session_kind_unknown' : 'refresh_endpoint_missing';
       this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: message } });
@@ -1354,6 +1591,7 @@ export class TokenRuntime {
       return false;
     }
     const firstPartyApiKey = kind === 'first_party' ? this.clientId : undefined;
+    const offline = (await this.isOffline?.().catch(() => false)) === true;
 
     if (this.dpopSession?.isBound) {
       const dResult = await refreshWithDpop({
@@ -1363,7 +1601,13 @@ export class TokenRuntime {
         clientId: this.clientId,
         ...(firstPartyApiKey !== undefined && { firstPartyApiKey }),
         dpopSession: this.dpopSession,
+        ...(offline && { offline }),
       });
+      if (!dResult.ok && dResult.error.outcomeUnknown === true && epoch === this.sessionEpoch) {
+        this.emitEvent?.({ type: 'dpop_refresh_failed', metadata: { code: dResult.error.code } });
+        await this.holdUntilAccessExpiry(epoch, dResult.error.cause ?? { code: 'REFRESH_FAILED', reason: 'revoked', message: dResult.error.message });
+        return false;
+      }
       if (!dResult.ok) {
         const endedMeanwhile = epoch !== this.sessionEpoch;
         const handled = await this.handleDpopRefreshFailure(dResult.error, opts.duringRestore ?? false, epoch);
@@ -1381,6 +1625,7 @@ export class TokenRuntime {
           refreshToken,
           clientId: this.clientId,
           ...(firstPartyApiKey !== undefined && { firstPartyApiKey }),
+          ...(offline && { offline }),
         }),
       retryOnceTrigger: refreshRetryOnceTriggerOf,
       isSettled: isSettledRefreshResult,
@@ -1398,6 +1643,10 @@ export class TokenRuntime {
           outcome: { serverSession: 'not_confirmed', serverError: { code: 'NETWORK_ERROR', message: 'refresh_outcome_unknown' } },
         };
       }
+      if (outcome.uncertainAfter !== undefined && epoch === this.sessionEpoch) {
+        await this.holdUntilAccessExpiry(epoch, result.error);
+        return false;
+      }
       if (this.isAuthError(result.error)) {
         const endedMeanwhile = epoch !== this.sessionEpoch;
         await this.clearIfCurrent(epoch, result.error);
@@ -1414,6 +1663,36 @@ export class TokenRuntime {
     }
 
     return this.completeRefresh(result.tokens, opts.duringRestore ?? false, epoch, kind);
+  }
+
+  /**
+   * A refresh whose outcome is unknown (sent, answer lost, one immediate retry did not settle it): the refresh token
+   * is dropped so it can never be presented again, the access token serves until it expires, then the session ends
+   * locally. With no live access token the session ends now.
+   */
+  private async holdUntilAccessExpiry(epoch: number, error: AuthError): Promise<void> {
+    const remainingMs = this.accessToken !== null && this.expiresAtMs !== null ? this.expiresAtMs - this.now() : 0;
+    if (remainingMs <= 0) {
+      await this.clearIfCurrent(epoch, error);
+      return;
+    }
+    let dropped = false;
+    await this.withRefreshSlot(async (slot) => {
+      if (epoch === this.sessionEpoch) dropped = await this.eraseRefreshSlot(slot);
+    }).catch(() => undefined);
+    if (!dropped && epoch === this.sessionEpoch) {
+      await this.clearIfCurrent(epoch, error);
+      return;
+    }
+    if (this.retryTimer) {
+      this.clearTimeoutFn(this.retryTimer);
+      this.retryTimer = null;
+    }
+    if (this.expiryEndTimer) this.clearTimeoutFn(this.expiryEndTimer);
+    this.expiryEndTimer = this.setTimeoutFn(() => {
+      this.expiryEndTimer = null;
+      void this.clearIfCurrent(epoch, error);
+    }, remainingMs);
   }
 
   /**

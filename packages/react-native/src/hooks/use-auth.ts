@@ -5,7 +5,7 @@
 
 'use client';
 
-import type { AuthError, AuthMachineState, HasParams, SignInOptions, SignInResult, SwitchOrgResult, TokenResult, UserResource } from '@rakomi/sdk-core';
+import type { AuthError, AuthMachineState, HasParams, SignInOptions, SignInResult, SwitchOrgResult, TokenRequest, TokenResult, UserResource } from '@rakomi/sdk-core';
 import { hasPermission, hasRole } from '@rakomi/sdk-core';
 
 import { useRakomiContext } from '../context.js';
@@ -32,7 +32,7 @@ export type AuthState =
       state: AuthMachineState;
       signIn: (options?: SignInOptions) => Promise<SignInResult>;
       signOut: (options?: SignOutOptions) => Promise<SignOutResult>;
-      getToken: () => Promise<TokenResult>;
+      getToken: (request?: TokenRequest) => Promise<TokenResult>;
     }
   | {
       isLoaded: true;
@@ -44,7 +44,7 @@ export type AuthState =
       state: AuthMachineState;
       signIn: (options?: SignInOptions) => Promise<SignInResult>;
       signOut: (options?: SignOutOptions) => Promise<SignOutResult>;
-      getToken: () => Promise<TokenResult>;
+      getToken: (request?: TokenRequest) => Promise<TokenResult>;
     }
   | {
       isLoaded: true;
@@ -58,7 +58,7 @@ export type AuthState =
       has: (params: HasParams) => boolean;
       signIn: (options?: SignInOptions) => Promise<SignInResult>;
       signOut: (options?: SignOutOptions) => Promise<SignOutResult>;
-      getToken: () => Promise<TokenResult>;
+      getToken: (request?: TokenRequest) => Promise<TokenResult>;
       switchOrganization: (orgId: string | null) => Promise<SwitchOrgResult>;
     };
 

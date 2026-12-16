@@ -10,7 +10,7 @@ import type { HttpClient } from '../types/adapters.js';
 import { ceremonyTimeoutRequest, createCredential } from './ceremony.js';
 import { guardAdapter } from './ceremony.js';
 import { malformedResponseError, passkeyError } from './errors.js';
-import { passkeyRequest, readJson } from './http.js';
+import { type AuthHeadersProvider, passkeyRequest, readJson } from './http.js';
 import type {
   PasskeyCeremonyAdapter,
   PublicKeyCredentialCreationOptionsJSON,
@@ -24,7 +24,8 @@ export interface RegisterPasskeyInput {
   http: HttpClient;
   baseUrl: string;
   clientId: string;
-  accessToken: string;
+  /** Presents the access token on each request (see {@link AuthHeadersProvider}). */
+  authHeaders: AuthHeadersProvider;
   /** Minted by `stepUpWithPasskey` or by the password step-up endpoint. */
   stepUpToken: string;
   adapter: PasskeyCeremonyAdapter;
@@ -66,7 +67,7 @@ export async function registerPasskey(input: RegisterPasskeyInput): Promise<Regi
     http: input.http,
     url: `${input.baseUrl}/v1/passkeys/register-begin`,
     clientId: input.clientId,
-    accessToken: input.accessToken,
+    authHeaders: input.authHeaders,
     stepUpToken: input.stepUpToken,
     surface: 'register',
     signal: input.signal,
@@ -91,7 +92,7 @@ export async function registerPasskey(input: RegisterPasskeyInput): Promise<Regi
     http: input.http,
     url: `${input.baseUrl}/v1/passkeys/register-finish`,
     clientId: input.clientId,
-    accessToken: input.accessToken,
+    authHeaders: input.authHeaders,
     stepUpToken: input.stepUpToken,
     surface: 'register',
     signal: input.signal,

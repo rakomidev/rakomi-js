@@ -8,6 +8,27 @@ export function isRefreshRetryOnceStatus(status: number): boolean {
   return status !== 503 && !(status >= 521 && status <= 523);
 }
 
+const NEVER_SENT_ERROR_CODES: ReadonlySet<string> = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH']);
+
+/**
+ * `true` when a `fetch` rejection proves the request never left (connection refused, host not found, network
+ * unreachable): the refresh token was not presented, so the failure is not an unknown outcome and the caller may
+ * present the same token again later. A timeout, a reset or a bare `fetch failed` is no proof. Mirrors
+ * `isRequestNeverSent` of `@rakomi/sdk-core` (the server runtime has no connectivity flag).
+ */
+export function isRequestNeverSent(err: unknown): boolean {
+  const name = (err as { name?: unknown } | null)?.name;
+  if (name === 'TimeoutError' || name === 'AbortError') return false;
+  let current: unknown = err;
+  for (let depth = 0; depth < 4 && typeof current === 'object' && current !== null; depth += 1) {
+    const e = current as { code?: unknown; cause?: unknown; errors?: unknown };
+    if (typeof e.code === 'string' && NEVER_SENT_ERROR_CODES.has(e.code)) return true;
+    if (Array.isArray(e.errors) && e.errors.length > 0 && e.errors.every((x) => isRequestNeverSent(x))) return true;
+    current = e.cause;
+  }
+  return false;
+}
+
 /**
  * How long after sending the first refresh its 5xx answer may arrive for the SDK still to retry.
  * The server keeps a lost rotation for 10 seconds; the margin covers the retry's own trip.

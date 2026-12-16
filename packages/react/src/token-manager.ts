@@ -24,7 +24,9 @@ import { getErrorMessage, refreshRetryDelayMs } from '@rakomi/sdk-core';
 import type { EventLog } from './event-log.js';
 import { decodeJwtPayload, decodeSession,decodeUser } from './jwt-decode.js';
 import { sdkFetch } from './lib/fetch-client.js';
-import type { ServerSignOutOutcome, SessionKind } from './oauth/sign-out.js';
+import { networkError } from './oauth/errors.js';
+import type { AccessTokenVerifier } from './oauth/id-token.js';
+import type { IssuerEndpointResult, ServerSignOutOutcome, SessionKind } from './oauth/sign-out.js';
 import { refreshToken as doRefreshToken } from './oauth/token.js';
 import type { TokenStorage } from './storage.js';
 import type { TabSync } from './tab-sync.js';
@@ -114,6 +116,22 @@ export interface TokenManagerOptions {
   sessionTimeout?: number;
   /** Minutes before expiry when isExpiringSoon becomes true. Default: 5. Range: [1, 60]. */
   expiringThresholdMinutes?: number;
+  /**
+   * Verifies an access token (signature, `iss`, `aud`, `exp`, `typ`) before any of its claims name the
+   * user or the session. A token it does not verify is never stored.
+   */
+  verifyAccessToken: AccessTokenVerifier;
+  /**
+   * The `token_endpoint` of the issuer's discovery document, where a client session refreshes, or
+   * why there is none.
+   */
+  resolveTokenEndpoint: () => Promise<IssuerEndpointResult>;
+}
+
+/** Where the tokens given to `setTokens` came from: what a token that does not verify ends. */
+interface TokenOrigin {
+  source: 'sign_in' | 'refresh' | 'org_switch';
+  kind: SessionKind | null;
 }
 
 /** Max safe setTimeout delay: 2^31-1 ms (~24.8 days). Larger values fire immediately. */
@@ -127,8 +145,14 @@ export class TokenManager {
   private readonly eventLog: EventLog;
   private readonly initialState?: InitialAuthState;
   private readonly sessionTimeout?: number;
+  private readonly verifyAccessToken: AccessTokenVerifier;
+  private readonly resolveTokenEndpoint: () => Promise<IssuerEndpointResult>;
+  private signInFailure: AuthError | null = null;
 
   private readonly refreshKey: string;
+  private refreshSlotUntrusted = false;
+  private readonly refreshUntrustedKey: string;
+  private untrustedMarkerMaybeStored = true;
   private readonly stateKey: string;
   private readonly idTokenKey: string;
   private readonly sessionKindKey: string;
@@ -139,11 +163,10 @@ export class TokenManager {
 
   /**
    * Ends, on the server, tokens the server issued that this manager will not keep (set by the
-   * provider), and says how that went.
+   * provider), and says how that went: every one of them is ended, the refresh token first.
    */
-  /** `unusableAnswer`: the tokens of a 2xx the SDK cannot use, every one of which is ended (the access token too). */
   onDiscardedTokens:
-    | ((tokens: OAuthTokenResponse, kind: SessionKind | null, unusableAnswer?: boolean) => Promise<ServerSignOutOutcome>)
+    | ((tokens: OAuthTokenResponse, kind: SessionKind | null) => Promise<ServerSignOutOutcome>)
     | null = null;
 
   private accessToken: string | null = null;
@@ -153,6 +176,7 @@ export class TokenManager {
   private refreshAttempts = 0;
   private lastRefreshTime = 0;
   private lastRefreshError: AuthError | null = null;
+  private sessionError: AuthError | null = null;
 
   private refreshTimerId: ReturnType<typeof setTimeout> | null = null;
   private retryTimerId: ReturnType<typeof setTimeout> | null = null;
@@ -192,6 +216,8 @@ export class TokenManager {
     this.eventLog = options.eventLog;
     this.initialState = options.initialState;
     this.sessionTimeout = options.sessionTimeout;
+    this.verifyAccessToken = options.verifyAccessToken;
+    this.resolveTokenEndpoint = options.resolveTokenEndpoint;
 
     const rawThreshold = options.expiringThresholdMinutes ?? 5;
     if (rawThreshold < 1 || rawThreshold > 60) {
@@ -200,6 +226,7 @@ export class TokenManager {
     this.expiringThresholdMinutes = Math.max(1, Math.min(60, rawThreshold));
 
     this.refreshKey = `rakomi:${this.clientId}:refresh_token`;
+    this.refreshUntrustedKey = `rakomi:${this.clientId}:refresh_untrusted`;
     this.stateKey = `rakomi:${this.clientId}:oauth_state`;
     this.idTokenKey = `rakomi:${this.clientId}:id_token`;
     this.sessionKindKey = `rakomi:${this.clientId}:session_kind`;
@@ -284,7 +311,7 @@ export class TokenManager {
       userId: user.id,
       user: user as UserResource & Record<never, never>,
       sessionId: session.id,
-      error: null as AuthError | null,
+      error: this.sessionError,
       has: createHasFunction(user),
       isExpiringSoon: this.isExpiringSoon,
       signIn: this._signInDelegate,
@@ -299,8 +326,11 @@ export class TokenManager {
    * Access token: in-memory only. Refresh token: persisted in storage.
    * Broadcasts TOKEN_REFRESHED signal to other tabs (signal only, no token value).
    */
-  async setTokens(response: OAuthTokenResponse): Promise<boolean> {
+  async setTokens(response: OAuthTokenResponse, origin: TokenOrigin): Promise<boolean> {
     const epoch = this.sessionEpoch;
+    const verdict = await this.verifyAccessToken(response.access_token);
+    if (verdict.verdict !== 'verified') return this.rejectAccessToken(response, origin, epoch, verdict.verdict);
+    if (epoch !== this.sessionEpoch) return false;
     const prevUserId = this.accessToken ? decodeUser(this.accessToken)?.id ?? null : null;
     const newUserId = decodeUser(response.access_token)?.id ?? null;
 
@@ -332,11 +362,11 @@ export class TokenManager {
     this.isExpiringSoon = false;
 
     if (response.refresh_token) {
-      await this.storage.setItem(this.refreshKey, 'v1:' + response.refresh_token);
+      await this.storeRefreshToken(response.refresh_token);
     }
     if (epoch !== this.sessionEpoch) {
       if (response.refresh_token && (await this.storage.getItem(this.refreshKey)) === 'v1:' + response.refresh_token) {
-        await this.storage.removeItem(this.refreshKey);
+        if (!(await this.eraseRefreshToken())) this.reportRefreshTokenNotErased();
       }
       return false;
     }
@@ -407,9 +437,9 @@ export class TokenManager {
   async restore(): Promise<boolean> {
     this.eventLog.push({ type: 'restore_attempted', severity: 'info' });
 
-    const stored = await this.storage.getItem(this.refreshKey);
+    const stored = await this.readRefreshSlot();
     if (!stored) {
-      this.cachedSnapshot = this.makeSignedOutSnapshot();
+      this.cachedSnapshot = this.makeSignedOutSnapshot(this.sessionError);
       this.notifySubscribers();
       return false;
     }
@@ -419,7 +449,7 @@ export class TokenManager {
       this.eventLog.push({ type: 'restore_succeeded', severity: 'info' });
     } else {
       this.eventLog.push({ type: 'restore_failed', severity: 'warning' });
-      this.cachedSnapshot = this.makeSignedOutSnapshot(this.lastRefreshError);
+      this.cachedSnapshot = this.makeSignedOutSnapshot(this.lastRefreshError ?? this.sessionError);
       this.notifySubscribers();
     }
     return success;
@@ -447,6 +477,116 @@ export class TokenManager {
   }
 
   /**
+   * Erase the stored refresh token so it can never be presented again (a reuse revokes every session of the
+   * user): remove it; when the storage refuses, overwrite it with an empty value (a stored empty value is read
+   * as "no token" everywhere). When neither works the value stays in storage: it is ignored until a sign-in
+   * writes a new token, by this instance and, through a marker under its own key, by a new one after a reload; the
+   * failure is reported. Resolves
+   * whether the token is gone from storage.
+   */
+  private async eraseRefreshToken(): Promise<boolean> {
+    try {
+      await this.storage.removeItem(this.refreshKey);
+      return true;
+    } catch {
+      return this.overwriteRefreshToken();
+    }
+  }
+
+  /**
+   * Store the refresh token a response issued, and check that storage now holds it: a storage that refuses the
+   * write without throwing (the built-in adapters on a full or private-mode storage) would otherwise leave the
+   * consumed token in the slot, and presenting it again is a reuse that revokes every session of the user. When
+   * it is not stored, the consumed token is erased (or the slot marked untrusted) and the failure is reported; the
+   * session then lives until its access token expires. Resolves whether the token is stored.
+   */
+  private async storeRefreshToken(refreshToken: string): Promise<boolean> {
+    const value = 'v1:' + refreshToken;
+    let stored: boolean;
+    try {
+      await this.storage.setItem(this.refreshKey, value);
+      stored = (await this.storage.getItem(this.refreshKey)) === value;
+    } catch {
+      stored = false;
+    }
+    if (stored) {
+      await this.trustRefreshSlot();
+      return true;
+    }
+    this.eventLog.push({ type: 'refresh_failed', severity: 'warning', metadata: { reason: 'refresh_token_not_stored' } });
+    if (!(await this.eraseRefreshToken())) this.reportRefreshTokenNotErased();
+    return false;
+  }
+
+  /** The second attempt: an empty value in the slot reads as "no token". */
+  private async overwriteRefreshToken(): Promise<boolean> {
+    try {
+      await this.storage.setItem(this.refreshKey, '');
+      return true;
+    } catch {
+      await this.markRefreshSlotUntrusted();
+      return false;
+    }
+  }
+
+  /** The refresh-token slot holds a consumed token: never present it, in this instance or after a reload. */
+  private async markRefreshSlotUntrusted(): Promise<void> {
+    this.refreshSlotUntrusted = true;
+    this.untrustedMarkerMaybeStored = true;
+    try {
+      await this.storage.setItem(this.refreshUntrustedKey, '1');
+    } catch {
+    }
+  }
+
+  /** A new refresh token was stored: the slot is trusted again, and the stored marker goes. */
+  private async trustRefreshSlot(): Promise<void> {
+    this.refreshSlotUntrusted = false;
+    if (!this.untrustedMarkerMaybeStored) return;
+    try {
+      await this.storage.removeItem(this.refreshUntrustedKey);
+      this.untrustedMarkerMaybeStored = false;
+    } catch {
+    }
+  }
+
+  /**
+   * Whether the refresh-token slot must not be presented: marked by this instance, or by an earlier one (the stored
+   * marker; an unreadable marker counts as set). A stored marker gets one more try at erasing the slot.
+   */
+  private async refreshSlotIsUntrusted(): Promise<boolean> {
+    if (this.refreshSlotUntrusted) return true;
+    let marked: boolean;
+    try {
+      const value: unknown = await this.storage.getItem(this.refreshUntrustedKey);
+      marked = typeof value === 'string' && value !== '';
+    } catch {
+      return true;
+    }
+    if (!marked) return false;
+    this.refreshSlotUntrusted = true;
+    try {
+      await this.storage.removeItem(this.refreshKey);
+      await this.storage.removeItem(this.refreshUntrustedKey);
+      this.untrustedMarkerMaybeStored = false;
+    } catch {
+    }
+    return true;
+  }
+
+  /** Reports a refresh token that could not be erased (the event log is the package's error channel). */
+  private reportRefreshTokenNotErased(): void {
+    this.eventLog.push({ type: 'refresh_failed', severity: 'security', metadata: { reason: 'refresh_token_not_erased' } });
+  }
+
+  /** The stored refresh token, or null: nothing stored, or a value left behind by an erasure that failed. */
+  private async readRefreshSlot(): Promise<string | null> {
+    const raw = await this.storage.getItem(this.refreshKey);
+    if (!raw || (await this.refreshSlotIsUntrusted())) return null;
+    return raw;
+  }
+
+  /**
    * GDPR Art. 17 compliant erasure of all auth state.
    * Clears: access token, refresh token from storage, PKCE state, event log, timers.
    * Broadcasts SIGNED_OUT signal to other tabs.
@@ -468,6 +608,7 @@ export class TokenManager {
     const wasSignedOut = this.accessToken === null && this.cachedSnapshot.isSignedIn !== true;
 
     this.sessionEpoch++;
+    this.sessionError = null;
     this.accessToken = null;
     this.expiresAt = null;
     this.refreshPromise = null;
@@ -487,9 +628,14 @@ export class TokenManager {
     this.isExpiringSoon = false;
     this.maxLifetimeExpiresAtMs = undefined;
 
-    await this.storage.removeItem(this.refreshKey);
-    await this.storage.removeItem(this.idTokenKey);
-    await this.storage.removeItem(this.sessionKindKey);
+    let refreshTokenKept = false;
+    for (const key of [this.refreshKey, this.idTokenKey, this.sessionKindKey]) {
+      try {
+        await this.storage.removeItem(key);
+      } catch {
+        if (key === this.refreshKey && !(await this.overwriteRefreshToken())) refreshTokenKept = true;
+      }
+    }
 
     if (typeof window !== 'undefined') {
       try {
@@ -499,6 +645,7 @@ export class TokenManager {
     }
 
     this.eventLog.clear();
+    if (refreshTokenKept) this.reportRefreshTokenNotErased();
 
     if (broadcast && !wasSignedOut) {
       this.tabSync.broadcast({ type: 'SIGNED_OUT' });
@@ -508,15 +655,28 @@ export class TokenManager {
     this.notifySubscribers();
   }
 
-  /**
-   * Surface sign_in_failed / code exchange error to auth.error in the signed-out snapshot.
-   * Called by context.tsx when signIn() fails so consumers can read auth.error.
-   */
   /** Moves whenever the session is replaced or ended (sign-in stored, sign-out, clear). */
   get sessionGeneration(): number {
     return this.sessionEpoch;
   }
 
+  /**
+   * Surfaces a sign-in error on auth.error without ending the session there is: a refused step-up
+   * leaves the signed-in session as it was and the error on it, also when that session is still
+   * being restored. Without a session the state is signed out with the error.
+   */
+  reportSignInError(error: AuthError): void {
+    this.sessionError = error;
+    const snapshot = this.cachedSnapshot;
+    this.cachedSnapshot =
+      snapshot.isSignedIn === true ? Object.freeze({ ...snapshot, error }) : this.makeSignedOutSnapshot(error);
+    this.notifySubscribers();
+  }
+
+  /**
+   * Surface sign_in_failed / code exchange error to auth.error in the signed-out snapshot.
+   * Called by context.tsx when signIn() fails so consumers can read auth.error.
+   */
   setSignedOutWithError(error: AuthError): void {
     this.cachedSnapshot = this.makeSignedOutSnapshot(error);
     this.notifySubscribers();
@@ -639,6 +799,8 @@ export class TokenManager {
    */
   async storeSignIn(response: OAuthTokenResponse, browserLogin: { idToken: string | null } | null): Promise<boolean> {
     this.sessionEpoch++;
+    this.sessionError = null;
+    this.signInFailure = null;
     const epoch = this.sessionEpoch;
     this.refreshPromise = null;
     const undo = async (): Promise<false> => {
@@ -650,11 +812,78 @@ export class TokenManager {
     try {
       await this.recordSignIn(browserLogin);
       if (epoch !== this.sessionEpoch) return await undo();
-      if (!(await this.setTokens(response))) return epoch === this.sessionEpoch ? false : await undo();
+      if (!(await this.setTokens(response, { source: 'sign_in', kind: browserLogin === null ? 'first_party' : 'client' }))) return epoch === this.sessionEpoch ? false : await undo();
       return true;
     } finally {
       this.signOutsInProgress--;
     }
+  }
+
+  /**
+   * Why the last `storeSignIn` (or organization switch) stored nothing: the access token did not verify (`SIGN_IN_FAILED`), its
+   * signing keys could not be fetched (`NETWORK_ERROR`), or the session ended meanwhile. Read once.
+   */
+  takeSignInFailure(): AuthError {
+    const failure = this.signInFailure ?? { code: 'SIGN_IN_FAILED' as const, message: 'session_ended_during_sign_in' };
+    this.signInFailure = null;
+    return failure;
+  }
+
+  /**
+   * An access token that did not pass `verifyAccessToken`; nothing of it is stored or used.
+   *
+   * Keys that cannot be fetched (offline) refuse nothing: a sign-in fails with a network error and
+   * ends no token; a refresh keeps the session, stores the refresh token it rotated to (the consumed
+   * one must not be presented again) and retries as a network failure.
+   *
+   * A token that fails a check is refused: a sign-in fails and the tokens issued with it are ended; a
+   * refresh has already consumed the stored refresh token, so its session ends here (and `doRefresh`
+   * ends the issued tokens); an organization switch keeps the session it was made from.
+   */
+  private async rejectAccessToken(
+    response: OAuthTokenResponse,
+    origin: TokenOrigin,
+    epoch: number,
+    verdict: 'refused' | 'keys_unavailable',
+  ): Promise<boolean> {
+    if (verdict === 'keys_unavailable') {
+      const error: AuthError = { code: 'NETWORK_ERROR', message: 'signing_keys_unavailable' };
+      if (origin.source !== 'refresh') {
+        this.signInFailure = error;
+        return false;
+      }
+      if (epoch !== this.sessionEpoch) return false;
+      if (response.refresh_token) {
+        if (!(await this.storeRefreshToken(response.refresh_token))) {
+          return this.rejectAccessToken(response, origin, epoch, 'refused');
+        }
+        if (epoch !== this.sessionEpoch) {
+          if ((await this.storage.getItem(this.refreshKey)) === 'v1:' + response.refresh_token && !(await this.eraseRefreshToken())) {
+            this.reportRefreshTokenNotErased();
+          }
+          return false;
+        }
+      }
+      this.eventLog.push({ type: 'refresh_failed', severity: 'warning', metadata: { reason: 'signing_keys_unavailable' } });
+      return this.scheduleRetry(error);
+    }
+    if (origin.source !== 'refresh') {
+      this.signInFailure = { code: 'SIGN_IN_FAILED', message: 'access_token_verify_failed' };
+    } else if (origin.source === 'refresh' && epoch === this.sessionEpoch) {
+      this.eventLog.push({ type: 'refresh_failed', severity: 'security', metadata: { reason: 'access_token_verify_failed' } });
+      await this.clear({ code: 'REFRESH_FAILED', reason: 'revoked', message: 'access_token_verify_failed' });
+    }
+    if (origin.source === 'sign_in') {
+      try {
+        const outcome = await this.onDiscardedTokens?.(response, origin.kind);
+        if (outcome?.serverSession === 'not_confirmed') {
+          this.eventLog.push({ type: 'refresh_failed', severity: 'warning', error: outcome.serverError, metadata: { reason: 'issued_tokens_not_ended' } });
+        }
+      } catch {
+        this.eventLog.push({ type: 'refresh_failed', severity: 'warning', metadata: { reason: 'issued_tokens_not_ended' } });
+      }
+    }
+    return false;
   }
 
   /** The cross-tab refresh lock, held by a sign-out while it reads and erases the session. */
@@ -672,6 +901,7 @@ export class TokenManager {
   beginSignOut(): { settle: () => Promise<ServerSignOutOutcome | null>; end: () => void } {
     const endedEpoch = this.sessionEpoch;
     this.sessionEpoch++;
+    this.sessionError = null;
     this.signOutsInProgress++;
     const inFlight = this.refreshPromise;
     let ended = false;
@@ -698,8 +928,8 @@ export class TokenManager {
     let unreadable = false;
     const read = async (key: string): Promise<string | null> => {
       try {
-        const value = await this.storage.getItem(key);
-        return value !== null && value !== '' ? value : null;
+        const value: unknown = await this.storage.getItem(key);
+        return typeof value === 'string' && value !== '' ? value : null;
       } catch {
         if (key === this.refreshKey) unreadable = true;
         return null;
@@ -750,7 +980,12 @@ export class TokenManager {
 
       if (response.ok) {
         const data = await response.json() as { access_token: string; expires_in: number; token_type: string };
-        await this.setTokens({ access_token: data.access_token, expires_in: data.expires_in, token_type: data.token_type });
+        const kind = sessionKindOf(await this.storage.getItem(this.sessionKindKey));
+        const stored = await this.setTokens(
+          { access_token: data.access_token, expires_in: data.expires_in, token_type: data.token_type },
+          { source: 'org_switch', kind },
+        );
+        if (!stored) return { status: 'error', error: this.takeSignInFailure() };
         return { status: 'complete' };
       }
 
@@ -786,7 +1021,7 @@ export class TokenManager {
 
   private async doRefresh(): Promise<boolean> {
     const epoch = this.sessionEpoch;
-    const raw = await this.storage.getItem(this.refreshKey);
+    const raw = await this.readRefreshSlot();
     if (!raw) {
       if (this.cachedSnapshot.isLoaded === false || this.cachedSnapshot.isSignedIn === true) {
         this.cachedSnapshot = this.makeSignedOutSnapshot();
@@ -807,7 +1042,7 @@ export class TokenManager {
 
     this.eventLog.push({ type: 'lock_acquired', severity: 'info' });
 
-    const raw2 = await this.storage.getItem(this.refreshKey);
+    const raw2 = await this.readRefreshSlot();
     if (!raw2) {
       release();
       return false;
@@ -832,14 +1067,17 @@ export class TokenManager {
     }
 
     try {
-      const result = await doRefreshToken({
-        baseUrl: this.baseUrl,
-        clientId: this.clientId,
-        refreshToken: storedRefresh,
-        firstParty: kind === 'first_party',
-      });
+      const endpoint = kind === 'client' ? await this.clientTokenEndpoint() : { ok: true as const, url: undefined };
+      const result = endpoint.ok
+        ? await doRefreshToken({
+            baseUrl: this.baseUrl,
+            clientId: this.clientId,
+            refreshToken: storedRefresh,
+            firstParty: kind === 'first_party',
+            ...(endpoint.url !== undefined && { tokenEndpoint: endpoint.url }),
+          })
+        : { ok: false as const, error: endpoint.error };
 
-      release();
       const duration = Date.now() - startTime;
 
       if (epoch !== this.sessionEpoch) {
@@ -851,10 +1089,22 @@ export class TokenManager {
       if (!result.ok) {
         this.eventLog.push({ type: 'refresh_failed', severity: 'warning', duration, error: result.error });
 
+        if (result.outcomeUnknown === true) {
+          await this.holdUntilAccessExpiry(result.error);
+          return false;
+        }
+
         if (this.isAuthError(result.error)) {
           await this.clear();
           if (this.endsUnusableAnswer(result, kind)) {
-            void this.onDiscardedTokens?.(unusableAnswerTokens(result.unusableAnswerRefreshToken, result.unusableAnswerAccessToken), kind, true).catch(() => undefined);
+            void this.onDiscardedTokens?.(unusableAnswerTokens(result.unusableAnswerRefreshToken, result.unusableAnswerAccessToken), kind).then(
+              (outcome) => {
+                if (outcome.serverSession === 'not_confirmed') {
+                  this.eventLog.push({ type: 'refresh_failed', severity: 'warning', error: outcome.serverError, metadata: { reason: 'issued_tokens_not_ended' } });
+                }
+              },
+              () => this.eventLog.push({ type: 'refresh_failed', severity: 'warning', metadata: { reason: 'issued_tokens_not_ended' } }),
+            );
           }
           return false;
         }
@@ -866,7 +1116,7 @@ export class TokenManager {
         return this.scheduleRetry(result.error);
       }
 
-      if (!(await this.setTokens(result.data))) {
+      if (!(await this.setTokens(result.data, { source: 'refresh', kind }))) {
         if (epoch !== this.sessionEpoch) {
           this.eventLog.push({ type: 'refresh_failed', severity: 'warning', duration, metadata: { reason: 'session_ended_during_refresh' } });
           await this.discardRefreshed(epoch, result, kind);
@@ -878,14 +1128,47 @@ export class TokenManager {
       this.lastRefreshError = null;
       return true;
     } catch (err) {
-      release();
       this.eventLog.push({ type: 'refresh_failed', severity: 'warning' });
       const error: AuthError = {
         code: 'NETWORK_ERROR',
         message: err instanceof Error ? err.message : 'Unexpected error during token refresh',
       };
       return this.scheduleRetry(error);
+    } finally {
+      release();
     }
+  }
+
+  /** The client session's token endpoint, or the error that stops the refresh before anything is sent. */
+  private async clientTokenEndpoint(): Promise<{ ok: true; url: string } | { ok: false; error: AuthError }> {
+    const resolved = await this.resolveTokenEndpoint().catch(
+      (): IssuerEndpointResult => ({ ok: false, error: { code: 'NETWORK_ERROR', message: 'discovery_unavailable' } }),
+    );
+    if (resolved.ok || resolved.error.code !== 'NETWORK_ERROR') return resolved;
+    return { ok: false, error: networkError(resolved.error.message, true) };
+  }
+
+  /**
+   * A refresh whose outcome is unknown (the request was sent, its answer was lost, one immediate retry did not
+   * settle it): drop the refresh token so it can never be presented again, keep the access token until it
+   * expires, then end the session locally. With no live access token the session ends now.
+   */
+  private async holdUntilAccessExpiry(error: AuthError): Promise<void> {
+    const remainingMs = this.accessToken !== null && this.expiresAt !== null ? this.expiresAt - Date.now() : 0;
+    if (remainingMs <= 0) {
+      await this.clear(error);
+      return;
+    }
+    if (!(await this.eraseRefreshToken())) {
+      await this.clear(error);
+      return;
+    }
+    this.stopAutoRefresh();
+    const epoch = this.sessionEpoch;
+    this.refreshTimerId = setTimeout(() => {
+      this.refreshTimerId = null;
+      if (epoch === this.sessionEpoch) void this.clear(error);
+    }, remainingMs);
   }
 
   /**
@@ -908,7 +1191,7 @@ export class TokenManager {
         : null;
     } else if (this.endsUnusableAnswer(result, kind) && !result.ok) {
       outcome = this.onDiscardedTokens
-        ? await this.onDiscardedTokens(unusableAnswerTokens(result.unusableAnswerRefreshToken, result.unusableAnswerAccessToken), kind, true).catch((): ServerSignOutOutcome => ({
+        ? await this.onDiscardedTokens(unusableAnswerTokens(result.unusableAnswerRefreshToken, result.unusableAnswerAccessToken), kind).catch((): ServerSignOutOutcome => ({
             serverSession: 'not_confirmed',
             serverError: { code: 'NETWORK_ERROR', message: 'sign_out_network_failure' },
           }))

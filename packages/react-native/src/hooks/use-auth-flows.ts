@@ -43,7 +43,8 @@ import {
   verifyTotp as coreVerifyTotp,
 } from '@rakomi/sdk-core';
 
-import { useRakomiContext } from '../context.js';
+import { type SignInScope,useRakomiContext } from '../context.js';
+import { presentIssuedToken } from '../internal/dpop-http.js';
 import {
   forgetMagicLinkMfaBinding,
   forgetMagicLinkRequest,
@@ -87,15 +88,17 @@ export function useMagicLink(): UseMagicLinkResult {
     },
     verify: async (token: string, options?: VerifyMagicLinkOptions) => {
       const pending = readMagicLinkRequest(ctx.publishableKey);
-      const result = await coreVerifyMagicLink({
-        http: ctx.http,
+      const scope = ctx.beginSignIn();
+      const result = dpopSignInOutcome(ctx, scope, await coreVerifyMagicLink({
+        http: scope.http,
         baseUrl: ctx.baseUrl,
         clientId: ctx.publishableKey,
         token,
         pending,
         signedInUserId: ctx.user?.id ?? null,
         confirmAccountSwitch: options?.confirmAccountSwitch,
-      });
+        presentToken: presentIssuedToken(ctx.dpopSession, ctx.adapter.crypto),
+      }));
       if (!result.ok && 'linkResent' in result && pending) {
         keepMagicLinkRequest(ctx.publishableKey, { ...pending, requestedAt: Date.now() });
       }
@@ -129,7 +132,8 @@ export function useEmailOtp(): UseEmailOtpResult {
       return coreRequestEmailOtp({ http: ctx.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, email, mode });
     },
     verify: async (email, code) => {
-      const result = await coreVerifyEmailOtp({ http: ctx.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, email, code });
+      const scope = ctx.beginSignIn();
+      const result = dpopSignInOutcome(ctx, scope, await coreVerifyEmailOtp({ http: scope.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, email, code }));
       if (result.ok && 'tokens' in result) {
         const nonce = await ctx.beginAuthFlow();
         const stored = await ctx.submitOAuthTokens(result.tokens, nonce);
@@ -205,7 +209,8 @@ export function usePasswordSignIn(): UsePasswordSignInResult {
   return {
     signIn: async (email, password, options) => {
       ctx.events.push({ type: 'sign_in_attempted', severity: 'info', metadata: { method: 'password' } });
-      const result = await coreSignInWithPassword({ ...options, http: ctx.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, email, password });
+      const scope = ctx.beginSignIn();
+      const result = dpopSignInOutcome(ctx, scope, await coreSignInWithPassword({ ...options, http: scope.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, email, password }));
       if (result.ok) {
         const nonce = await ctx.beginAuthFlow();
         const stored = await ctx.submitOAuthTokens(result.tokens, nonce);
@@ -228,6 +233,20 @@ export function useForgotPassword(): UseForgotPasswordResult {
   return {
     request: async (email, options) => coreForgotPassword({ ...options, http: ctx.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, email }),
   };
+}
+
+/**
+ * A sign-in that failed because its DPoP proof could not be built is reported as that
+ * (`INVALID_CONFIG` / `dpop_prover_unavailable`, the code `getToken` uses), not as the network failure
+ * the HTTP layer saw; and a sign-in that did not yield a stored session leaves the DPoP state as it was.
+ */
+function dpopSignInOutcome<T extends { ok: boolean }>(ctx: ReturnType<typeof useRakomiContext>, scope: SignInScope, result: T): T {
+  const proofFailed = scope.issuance !== undefined && ctx.dpopSession?.takeProofFailure(scope.issuance) === true;
+  if (!(result.ok && 'tokens' in result) && scope.issuance !== undefined) ctx.dpopSession?.rollbackIssuance(scope.issuance);
+  if (proofFailed && !result.ok) {
+    return { ok: false, error: { code: 'INVALID_CONFIG', message: 'dpop_prover_unavailable' } satisfies AuthError } as unknown as T;
+  }
+  return result;
 }
 
 function emitError(events: ReturnType<typeof useRakomiContext>['events'], error: AuthError): void {
@@ -255,8 +274,9 @@ export function useMfa(): UseMfaResult {
     verifyTotp: async (challengeToken, code, endpoint, options) => {
       const url = endpoint ?? `${ctx.baseUrl}/v1/auth/mfa/verify-login`;
       const magicLinkRequest = readMagicLinkMfaBinding(ctx.publishableKey, challengeToken);
-      const result = await coreVerifyTotp({
-        http: ctx.http,
+      const scope = ctx.beginSignIn();
+      const result = dpopSignInOutcome(ctx, scope, await coreVerifyTotp({
+        http: scope.http,
         endpoint: url,
         apiKey: ctx.publishableKey,
         challengeToken,
@@ -264,12 +284,13 @@ export function useMfa(): UseMfaResult {
         ...(magicLinkRequest && {
           magicLink: {
             baseUrl: ctx.baseUrl,
+            presentToken: presentIssuedToken(ctx.dpopSession, ctx.adapter.crypto),
             pending: magicLinkRequest,
             signedInUserId: ctx.user?.id ?? null,
             confirmAccountSwitch: options?.confirmAccountSwitch,
           },
         }),
-      });
+      }));
       if (magicLinkRequest && (result.ok || result.error.code === 'MAGIC_LINK_REFUSED')) forgetMagicLinkMfaBinding(ctx.publishableKey);
       if (result.ok) {
         const nonce = await ctx.beginAuthFlow();

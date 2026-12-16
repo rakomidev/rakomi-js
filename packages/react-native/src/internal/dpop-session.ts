@@ -30,6 +30,16 @@ export interface CreateDpopSessionOptions {
   onDowngrade?: (info: DpopDowngradeInfo) => void;
 }
 
+export const ISSUANCE_ENTRY_TTL_MS = 10 * 60 * 1000;
+
+export interface IssuanceHandle {
+  seq: number;
+  before: { bound: boolean; boundJkt: string | undefined };
+  observed: { bound: boolean; boundJkt: string | undefined } | undefined;
+  proofFailure: boolean;
+  accessToken: string | undefined;
+}
+
 /**
  * Opaque, session-scoped DPoP binding handle. Create ONE per logged-in session,
  * pass it to the auth ceremony AND every refresh for that session. Never share an
@@ -74,11 +84,121 @@ export class DpopSession {
     return this._boundJkt;
   }
 
-  async resolveProof(htm: string, target: string, opts?: { nonce?: string }): Promise<string> {
+  async resolveProof(htm: string, target: string, opts?: { nonce?: string; ath?: string }): Promise<string> {
     const absolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(target) ? target : `${this.baseUrl}${target}`;
     const htu = canonicalizeUrl(absolute);
-    const input = { htm, htu, ...(opts?.nonce !== undefined ? { nonce: opts.nonce } : {}) };
+    const input = {
+      htm,
+      htu,
+      ...(opts?.nonce !== undefined ? { nonce: opts.nonce } : {}),
+      ...(opts?.ath !== undefined ? { ath: opts.ath } : {}),
+    };
     return this.prover.createProof(input);
+  }
+
+  async restoreBound(persistedJkt: string): Promise<'bound' | 'key_changed' | 'prover_failed'> {
+    let current: string;
+    try {
+      current = await this.prover.jktHint();
+    } catch {
+      return 'prover_failed';
+    }
+    if (typeof current !== 'string' || current === '') return 'prover_failed';
+    if (current !== persistedJkt) return 'key_changed';
+    this._bound = true;
+    this._downgraded = false;
+    this._boundJkt = current;
+    return 'bound';
+  }
+
+  private _settleSeq = 0;
+  private _settled: { seq: number; bound: boolean; boundJkt: string | undefined } | undefined;
+  private readonly _byAccessToken = new Map<string, { handle: IssuanceHandle; observedAt: number }>();
+
+  private remember(accessToken: string, handle: IssuanceHandle): void {
+    const now = Date.now();
+    for (const [token, entry] of this._byAccessToken) {
+      if (now - entry.observedAt > ISSUANCE_ENTRY_TTL_MS) this._byAccessToken.delete(token);
+    }
+    this._byAccessToken.set(accessToken, { handle, observedAt: now });
+  }
+
+  beginIssuance(): IssuanceHandle {
+    return {
+      seq: this._settleSeq,
+      before: { bound: this._bound, boundJkt: this._boundJkt },
+      observed: undefined,
+      proofFailure: false,
+      accessToken: undefined,
+    };
+  }
+
+  issuanceFor(accessToken: string): IssuanceHandle {
+    return this._byAccessToken.get(accessToken)?.handle ?? this.beginIssuance();
+  }
+
+  issuedBound(accessToken: string): boolean {
+    return this._byAccessToken.get(accessToken)?.handle.observed?.bound ?? this._bound;
+  }
+
+  async observeIssuance(handle: IssuanceHandle, accessToken: string, tokenType: string | undefined, attachedProof: boolean): Promise<void> {
+    await this.observeTokenType(tokenType, attachedProof);
+    handle.observed = { bound: this._bound, boundJkt: this._boundJkt };
+    handle.accessToken = accessToken;
+    this.remember(accessToken, handle);
+  }
+
+  noteIssuanceUnbound(handle: IssuanceHandle, accessToken: string): void {
+    this.reset();
+    handle.observed = { bound: false, boundJkt: undefined };
+    handle.accessToken = accessToken;
+    this.remember(accessToken, handle);
+  }
+
+  private forget(handle: IssuanceHandle): void {
+    if (handle.accessToken !== undefined && this._byAccessToken.get(handle.accessToken)?.handle === handle) {
+      this._byAccessToken.delete(handle.accessToken);
+    }
+  }
+
+  settleIssuance(handle: IssuanceHandle): void {
+    this.forget(handle);
+    const state = handle.observed ?? { bound: this._bound, boundJkt: this._boundJkt };
+    this._settled = { seq: ++this._settleSeq, ...state };
+    this._bound = state.bound;
+    this._boundJkt = state.boundJkt;
+  }
+
+  rollbackIssuance(handle: IssuanceHandle): void {
+    this.forget(handle);
+    const target = this._settled !== undefined && this._settled.seq > handle.seq ? this._settled : handle.before;
+    this._bound = target.bound;
+    this._boundJkt = target.boundJkt;
+  }
+
+  noteProofFailure(handle: IssuanceHandle, failed: boolean): void {
+    handle.proofFailure = failed;
+  }
+
+  takeProofFailure(handle: IssuanceHandle): boolean {
+    const failed = handle.proofFailure;
+    handle.proofFailure = false;
+    return failed;
+  }
+
+  reset(): void {
+    this._bound = false;
+    this._boundJkt = undefined;
+  }
+
+  end(): void {
+    this.reset();
+    this._byAccessToken.clear();
+    this._settled = { seq: ++this._settleSeq, bound: false, boundJkt: undefined };
+  }
+
+  async deleteKey(): Promise<void> {
+    return this.prover.deleteKey();
   }
 
   async jktHint(): Promise<string> {
@@ -95,6 +215,7 @@ export class DpopSession {
       return;
     }
     this._bound = false;
+    this._boundJkt = undefined;
     if (attachedProof) {
       this._downgraded = true;
       if (!this._downgradeNotified) {

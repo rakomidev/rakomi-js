@@ -17,7 +17,8 @@ type DpopProofAlg = (typeof DPOP_PROOF_ALLOWED_ALGS)[number];
 
 export interface DpopProver {
   /**
-   * Build a DPoP-proof JWT for `htm` + `path`. Resolves to the compact-
+   * Build a DPoP-proof JWT for `htm` + `path` (a path on `baseUrl`, or an absolute
+   * http(s) URL such as a discovered token endpoint). Resolves to the compact-
    * serialized proof string to set on the `DPoP` HTTP header. When
    * `accessToken` is provided, adds the `ath` claim (RFC 9449 §4.3 — REQUIRED
    * on resource-server calls). `nonce` is optional (RFC 9449 §8 nonce
@@ -40,6 +41,8 @@ export interface CreateDpopProverOptions {
   baseUrl: string;
   alg?: DpopProofAlg;
 }
+
+const ABSOLUTE_HTTP_URL = /^https?:\/\//i;
 
 export function createDpopProver(options: CreateDpopProverOptions): DpopProver {
   const alg = options.alg ?? DPOP_PROOF_ALLOWED_ALGS[0];
@@ -65,7 +68,7 @@ export function createDpopProver(options: CreateDpopProverOptions): DpopProver {
     async proof(htm, path, opts) {
       const state = await getState();
       const sanitizedPath = path.split('?')[0]!.split('#')[0]!;
-      const htu = canonicalizeUrl(`${baseUrl}${sanitizedPath}`);
+      const htu = canonicalizeUrl(ABSOLUTE_HTTP_URL.test(sanitizedPath) ? sanitizedPath : `${baseUrl}${sanitizedPath}`);
       const payload: Record<string, unknown> = {
         htm,
         htu,

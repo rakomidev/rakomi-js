@@ -346,8 +346,10 @@ then reports `PASSKEY_REQUEST_FAILED`. Its `nextAction` is `retry`, and a retry 
 session is already gone), so from the user's seat it looks like "the first tap logged me out and did
 nothing; the second tap worked". Gate your UI on the current session instead: sign out, then sign in.
 
-**Bearer, not DPoP, on the passkey legs today.** The tokens a passkey sign-in returns are used exactly
-like any other token this SDK issues; sender-constraining them is a separate concern from the ceremony.
+**DPoP on the passkey legs.** With a `dpopProver` wired, `signInWithPasskey` sends a DPoP proof at
+`assert-finish` and the session is bound. The later passkey calls (step-up, register, list, rename, delete)
+present the access token with `getToken({ method, url })`, so a bound session sends `Authorization: DPoP` and a
+proof for each request.
 
 **Expo web.** `usePasskeys()` on RN targets the native ceremony. There is no browser fallback here —
 without a wired adapter the hook fails closed with `PASSKEY_NOT_SUPPORTED` rather than quietly

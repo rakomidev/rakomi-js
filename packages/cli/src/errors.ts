@@ -39,6 +39,37 @@ export class CliError extends Error {
   }
 }
 
+/**
+ * A transport failure of one HTTP attempt (no response was read). `requestNotSent` is `true` only when the request
+ * provably never left: the connection was refused, the host did not resolve, or the network was unreachable, all before
+ * the request was written. A timeout, a reset or any other failure is not proof — the server may have received the
+ * request and answered, so a caller that sends a one-use credential must treat it as sent.
+ */
+export class TransportError extends CliError {
+  readonly requestNotSent: boolean;
+
+  constructor(message: string, requestNotSent: boolean) {
+    super(message, EXIT.FAIL);
+    this.name = 'TransportError';
+    this.requestNotSent = requestNotSent;
+  }
+}
+
+/** Error codes (undici `cause.code`, Node `code`) that prove no request was written. */
+const NEVER_SENT_CODES: ReadonlySet<string> = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH']);
+
+/** `true` iff a `fetch` rejection proves the request never left (see {@link TransportError}). */
+export function isRequestNotSent(err: unknown): boolean {
+  let current: unknown = err;
+  for (let depth = 0; depth < 4 && typeof current === 'object' && current !== null; depth += 1) {
+    const e = current as { code?: unknown; cause?: unknown; errors?: unknown };
+    if (typeof e.code === 'string' && NEVER_SENT_CODES.has(e.code)) return true;
+    if (Array.isArray(e.errors) && e.errors.length > 0 && e.errors.every((x) => isRequestNotSent(x))) return true;
+    current = e.cause;
+  }
+  return false;
+}
+
 /** A usage error — bad/unknown argument or verb (exit 2). */
 export class UsageError extends CliError {
   constructor(message: string) {
@@ -60,5 +91,16 @@ export class InteractiveRequiredError extends CliError {
   constructor(message: string) {
     super(message, EXIT.INTERACTIVE_REQUIRED);
     this.name = 'InteractiveRequiredError';
+  }
+}
+
+/**
+ * The server answered with success (2xx) but a body that is not JSON. Unlike a transport failure, the request
+ * reached the server and was acted on: a refresh token sent with it may already be rotated out.
+ */
+export class UnreadableSuccessError extends CliError {
+  constructor() {
+    super('The Rakomi API returned a response the CLI could not understand.', EXIT.FAIL);
+    this.name = 'UnreadableSuccessError';
   }
 }

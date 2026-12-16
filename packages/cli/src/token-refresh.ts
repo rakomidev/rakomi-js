@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-import { CliError, EXIT } from './errors.js';
-import { type FetchLike, request, requestIdFromError } from './http.js';
+import { CliError, EXIT, TransportError, UnreadableSuccessError } from './errors.js';
+import { type FetchLike, type HttpDeps, type HttpResult, request, requestIdFromError } from './http.js';
 import { resolveDpopKey } from './install-key.js';
 import type { RefreshLock } from './refresh-lock.js';
 import type { KeyStore, SessionStore, StoredSession } from './session.js';
@@ -186,9 +186,9 @@ async function refreshUnlocked(
   };
 
   const dpopKey = resolveDpopKey(keys, session);
-  let result: Awaited<ReturnType<typeof request<RefreshTokenResponse>>>;
-  try {
-    result = await request<RefreshTokenResponse>(
+  const refreshToken: string = session.refresh_token;
+  const send = (): Promise<HttpResult<RefreshTokenResponse>> =>
+    request<RefreshTokenResponse>(
       { fetchImpl: deps.fetchImpl, timeoutMs: deps.timeoutMs },
       {
         method: 'POST',
@@ -196,16 +196,42 @@ async function refreshUnlocked(
         noRedirects: true,
         form: {
           grant_type: 'refresh_token',
-          refresh_token: session.refresh_token,
+          refresh_token: refreshToken,
           client_id: session.client_id,
         },
         dpop: dpopKey ? { key: dpopKey } : undefined,
       },
     );
+
+  const startedAt = Date.now();
+  let result: HttpResult<RefreshTokenResponse> | undefined;
+  try {
+    result = await send();
   } catch (err) {
-    unmark();
-    const cause = err instanceof CliError ? err.message : 'The Rakomi API could not be reached.';
-    throw new CliError(`Could not refresh your session: ${cause} You are still logged in — try again in a moment.`, EXIT.FAIL);
+    if (err instanceof UnreadableSuccessError) return undefined;
+    if (!(err instanceof TransportError)) {
+      unmark();
+      throw notSent(err);
+    }
+    if (err.requestNotSent) {
+      unmark();
+      throw new CliError(
+        `Could not refresh your session: ${err.message} You are still logged in — try again in a moment.`,
+        EXIT.FAIL,
+      );
+    }
+    result = undefined;
+  }
+  if (result === undefined || isRefreshRetryOnceStatus(result.status)) {
+    if (Date.now() - startedAt <= REFRESH_RETRY_ONCE_DEADLINE_MS) {
+      try {
+        result = await send();
+      } catch (err) {
+        if (err instanceof UnreadableSuccessError) return undefined;
+        result = undefined;
+      }
+    }
+    if (result === undefined || !isSettledAnswer(result.status)) throw refreshOutcomeUnknown();
   }
 
   if (isTransientStatus(result.status)) {
@@ -261,10 +287,25 @@ async function revokeUnusedToken(
   tokenTypeHint: 'refresh_token' | 'access_token',
 ): Promise<void> {
   if (typeof token !== 'string' || token.length === 0) return;
+  await revokeSessionToken({ fetchImpl: deps.fetchImpl, timeoutMs: deps.timeoutMs }, session, token, tokenTypeHint);
+}
+
+/**
+ * RFC 7009 revocation of one token of `session` at the revocation endpoint the session names (a browser sign-in's
+ * from its verified metadata, the API URL's for a device or `--ci` session), with its type hint. Never throws.
+ * Returns `ended` on a 200 answer, `not_confirmed` on any other answer or failure, and `no_endpoint` when the
+ * session names no revocation endpoint (nothing is sent).
+ */
+export async function revokeSessionToken(
+  deps: Pick<HttpDeps, 'fetchImpl' | 'timeoutMs'>,
+  session: StoredSession,
+  token: string,
+  tokenTypeHint: 'refresh_token' | 'access_token',
+): Promise<'ended' | 'not_confirmed' | 'no_endpoint'> {
   const revocation = sessionEndpoints(session)?.revocation;
-  if (revocation === undefined) return;
+  if (revocation === undefined) return 'no_endpoint';
   try {
-    await request(
+    const result = await request(
       { fetchImpl: deps.fetchImpl, timeoutMs: deps.timeoutMs },
       {
         method: 'POST',
@@ -273,8 +314,41 @@ async function revokeUnusedToken(
         form: { token, token_type_hint: tokenTypeHint, client_id: session.client_id },
       },
     );
+    return result.status === 200 ? 'ended' : 'not_confirmed';
   } catch {
+    return 'not_confirmed';
   }
+}
+
+/** How long after sending the first refresh a lost-answer retry is still inside the server's 10 s window (matches `@rakomi/sdk-core`). */
+const REFRESH_RETRY_ONCE_DEADLINE_MS = 8000;
+
+/** A 5xx after which the server may already have rotated the token: any 5xx except 503 and 521-523 (the request never reached an origin that could rotate it). */
+function isRefreshRetryOnceStatus(status: number): boolean {
+  return status >= 500 && status <= 599 && status !== 503 && !(status >= 521 && status <= 523);
+}
+
+/** An answer that settles a retried refresh: a success, or any answer below 500 other than 429 and 408. */
+function isSettledAnswer(status: number): boolean {
+  return status < 500 && status !== 429 && status !== 408;
+}
+
+/** The refresh token was sent, no answer settled it, and it is never sent again. The mark stays. */
+function refreshOutcomeUnknown(): CliError {
+  return new CliError(
+    'Could not refresh your session: the Rakomi API did not give a usable answer and one retry did not settle it, so the ' +
+      'refresh token is not sent again. Your current access token works until it expires; then run `rakomi login`.',
+    EXIT.FAIL,
+  );
+}
+
+/** A refresh that failed before its token was presented, or whose answer refused it: the token was not consumed. */
+function notSent(err: unknown): CliError {
+  const cause = err instanceof CliError && err.message.length > 0 ? err.message : 'the request could not be made.';
+  return new CliError(
+    `Could not refresh your session: ${cause} The refresh token was not consumed; you are still logged in.`,
+    EXIT.FAIL,
+  );
 }
 
 /** 5xx, 429 and 408 mean "try again later" — never that the session is over. */
