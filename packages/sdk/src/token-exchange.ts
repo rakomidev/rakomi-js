@@ -16,6 +16,7 @@
  */
 import { clientBasicAuthorization } from './internal/client-basic-auth.js';
 import { resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
+import { ISSUER_REQUEST_TIMEOUT_MS, requestSignal } from './internal/request-timeout.js';
 import {
   TOKEN_EXCHANGE_ACCESS_TOKEN_TYPE,
   TOKEN_EXCHANGE_GRANT_TYPE,
@@ -130,6 +131,7 @@ export async function exchangeTokenViaApi(
         Authorization: clientBasicAuthorization(ctx.clientId, ctx.clientSecret),
       },
       body: params.toString(),
+      signal: requestSignal(undefined, ISSUER_REQUEST_TIMEOUT_MS).signal,
     });
   } catch (err) {
     return {

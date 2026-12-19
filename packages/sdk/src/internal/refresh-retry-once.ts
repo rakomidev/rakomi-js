@@ -53,6 +53,11 @@ export async function refreshWithOneImmediateRetry<R>(input: {
   send: () => Promise<R>;
   retryOnceTrigger: (result: R) => RefreshRetryOnceTrigger | undefined;
   isSettled: (result: R) => boolean;
+  /**
+   * `true` when the caller cancelled the request: never answered with a second request; once sent, the outcome is
+   * unknown. Required, as in `@rakomi/sdk-core`.
+   */
+  cancelled: (result: R) => boolean;
   now?: () => number;
 }): Promise<RefreshRetryOnceOutcome<R>> {
   const now = input.now ?? Date.now;
@@ -60,6 +65,7 @@ export async function refreshWithOneImmediateRetry<R>(input: {
   const first = await input.send();
   const trigger = input.retryOnceTrigger(first);
   if (trigger === undefined) return { result: first, retried: false };
+  if (input.cancelled(first)) return { result: first, uncertainAfter: trigger, retried: false };
   if (now() - startedAt > REFRESH_RETRY_ONCE_DEADLINE_MS) {
     return { result: first, uncertainAfter: trigger, retried: false };
   }

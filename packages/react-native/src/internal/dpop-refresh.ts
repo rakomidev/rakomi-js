@@ -1,6 +1,7 @@
 
 import type { AuthError, HttpClient, OAuthTokenResponse } from '@rakomi/sdk-core';
 import {
+  isCancelledRefreshResult,
   refreshAccessToken,
   refreshOutcomeUnknownError,
   refreshRetryOnceTriggerOf,
@@ -81,6 +82,7 @@ export async function refreshWithDpop(input: RefreshWithDpopInput): Promise<Dpop
     send: () => refreshWithDpopOnce(input),
     retryOnceTrigger: (r) => (!r.ok && r.error.class === 'network' && r.error.cause ? refreshRetryOnceTriggerOf({ ok: false, error: r.error.cause }) : undefined),
     isSettled: (r) => r.ok || r.error.class === 'invalid_refresh_token' || r.error.class === 'invalid_dpop_proof',
+    cancelled: (r) => !r.ok && r.error.cause !== undefined && isCancelledRefreshResult({ ok: false, error: r.error.cause }),
   });
   if (outcome.uncertainAfter !== undefined) {
     const cause = refreshOutcomeUnknownError(outcome.uncertainAfter);

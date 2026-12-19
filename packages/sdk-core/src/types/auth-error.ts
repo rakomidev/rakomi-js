@@ -45,6 +45,13 @@ export type AuthError =
        * the refresh token was not presented, the session is kept and the same token is retried later.
        */
       requestNotSent?: boolean;
+      /**
+       * `true` when the caller's own `signal` cancelled the request; never retried. Without `requestNotSent` the
+       * request had been sent: the server may have rotated the refresh token, so the outcome is unknown and the
+       * token must not be presented again (see `refreshWithOneImmediateRetry`). With `requestNotSent` nothing was
+       * sent and the session is kept.
+       */
+      cancelled?: boolean;
     }
   | { code: 'OAUTH_CALLBACK_ERROR'; oauthError: string; description: string; requestId?: string }
   | { code: 'TENANT_SUSPENDED'; reason: string; appealUrl?: string; requestId?: string }

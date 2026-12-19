@@ -12,6 +12,7 @@
  */
 
 import type { AuthError, BuildAuthorizationUrlInput, HttpClient } from '@rakomi/sdk-core';
+import { boundRequest } from '@rakomi/sdk-core';
 import {
   AUTH_TIME_CLOCK_TOLERANCE_SECONDS,
   authTimeMaxAgeFailure,
@@ -425,9 +426,9 @@ function tokenEndpointConfigError(tokenEndpoint: string, maxAgeRequested: boolea
  * `iss` is refused (RFC 9207) when it announces `authorization_response_iss_parameter_supported`;
  * a document that cannot be read or that names another issuer fails closed (`issRequired: true`),
  * as in the Swift and Flutter SDKs. Its `authorization_endpoint` and `token_endpoint` must be https
- * (plain http only on localhost) or the whole document is refused. A `revocation_endpoint` that is
- * not https (the rule sign-out applies) is never sent a token, and changes nothing else: the
- * document's own `iss` announcement still decides. A platform-family issuer's document is read from
+ * (plain http only on localhost) or the whole document is refused. A `token_endpoint` or
+ * `revocation_endpoint` on another origin than the document (or a `revocation_endpoint` that is not
+ * https) is never sent a token: the document is refused whole (`discovery_untrusted`, `iss` required). A platform-family issuer's document is read from
  * the deployment the token endpoint belongs to (a relative token endpoint, or none, is resolved by
  * `http` against its base URL). Never rejects.
  */
@@ -452,7 +453,7 @@ async function readIssuerMetadata(http: HttpClient, expectedIssuer: string, toke
     token: discoveredEndpoint(doc, 'token_endpoint'),
   };
   const revocation = doc['revocation_endpoint'];
-  if (revocation === undefined || revocation === null) {
+  if (revocation === undefined || revocation === null || revocation === '') {
     return { issRequired, endpoints, revocation: { error: { code: 'INVALID_CONFIG', message: 'revocation_endpoint_missing' } } };
   }
   if (!isHttpsOrLocalhost(revocation)) {
@@ -489,15 +490,21 @@ async function revokeToken(
 ): Promise<AuthError | undefined> {
   if (typeof token !== 'string' || token === '') return undefined;
   if ('error' in revocation) return revocation.error;
+  const bound = boundRequest();
   try {
-    const response = await http.fetch(revocation.endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ token, token_type_hint: hint, client_id: clientId }).toString(),
-    });
+    const response = await bound.guard(
+      http.fetch(revocation.endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token, token_type_hint: hint, client_id: clientId }).toString(),
+        signal: bound.signal,
+      }),
+    );
     return response.ok ? undefined : { code: 'NETWORK_ERROR', message: 'revocation_unavailable' };
   } catch {
     return { code: 'NETWORK_ERROR', message: 'revocation_unavailable' };
+  } finally {
+    bound.dispose();
   }
 }
 
