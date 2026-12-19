@@ -1,0 +1,91 @@
+name: Release gates (on the release pull request, before the tags)
+
+# Runs publish.yml's release gates on the head of a release pull request, before it merges. The tags are
+# created by release-tag.yml after the merge and are immutable; a gate that fails in publish.yml after that
+# burns the version (0.18.0, 2026-12-16: REL-GATE-N34 failed in every publish run after the tags existed).
+# The ruleset main-pr-review-required (infra/terraform/envs/github/rakomi-js.tf) requires the check
+# `release-gates`, so a release pull request merges only on green.
+#
+# Same build, pack and gate commands as publish.yml, over the full publishable set. No secrets, read-only
+# token, GitHub-hosted runner. The job runs only for a `release/...` branch of this repository; every other
+# pull request (forks, mirror syncs) reports the job as skipped, which the required check accepts.
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: release-gates-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  release-gates:
+    name: release-gates
+    if: github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'release/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@b307475762933b98ed359c036b0e51f26b63b74b
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: 24
+          registry-url: "https://registry.npmjs.org"
+          cache: pnpm
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build all publishable packages (full set)
+        run: pnpm exec turbo run build --force
+
+      - name: Generate SBOM + third-party notices — full set (CRA Annex I Part II)
+        run: |
+          set -euo pipefail
+          node scripts/generate-sbom.mjs --validate
+          node -e "import('./scripts/lib/sdk-supply-chain-common.mjs').then(m=>{const {packages}=m.enumeratePublishablePackages(process.cwd());process.stdout.write(packages.filter(p=>!m.METAFILE_LESS_PACKAGES.includes(p.name)).map(p=>p.dir).join('\n'))})" \
+            | while IFS= read -r DIR; do
+                [ -n "$DIR" ] && node scripts/metafile-to-notices.mjs --pkg "$DIR"
+              done
+
+      - name: Pack the tarballs — full set
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tgz"
+          for DIR in $(node -e "import('./scripts/lib/sdk-supply-chain-common.mjs').then(m=>{const {packages}=m.enumeratePublishablePackages(process.cwd());process.stdout.write(packages.map(p=>p.dir).join('\n'))})"); do
+            ( cd "$DIR" && pnpm pack --pack-destination "$RUNNER_TEMP/tgz" )
+          done
+          ls -la "$RUNNER_TEMP/tgz"
+
+      - name: Install gitleaks (pinned, checksum-verified) for the no-secrets gate
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+        run: |
+          set -euo pipefail
+          cd /tmp
+          curl -fsSL -o "gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o checksums.txt "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          grep "gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" checksums.txt | sha256sum -c -
+          tar -xzf "gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" gitleaks
+          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+
+      # No tag exists yet: GITHUB_REF is refs/pull/<n>/merge, which check-tag-version-published.mjs would read
+      # as a tag and refuse (REL-GATE-N6E). Without it the gate checks repo == tarball for every package;
+      # publish.yml checks the tag itself.
+      - name: Release gates — supply-chain floor (frozen constants included)
+        run: env -u GITHUB_REF node scripts/run-release-gates.mjs --tarball "$RUNNER_TEMP/tgz" --no-build
+
+      - name: Pack-install gate (zero workspace:* leak + sdk-core-as-real-dep)
+        run: node scripts/sdk-pack-install-gate.mjs --tarball "$RUNNER_TEMP/tgz"
