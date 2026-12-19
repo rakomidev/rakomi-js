@@ -17,7 +17,6 @@ import {
   RakomiError,
 } from './errors.js';
 import { resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
-import { ISSUER_REQUEST_TIMEOUT_MS, requestSignal } from './internal/request-timeout.js';
 import type { OAuthTokenResponse, SdkError, VerifyResult } from './types.js';
 
 const DEFAULT_BASE_URL = 'https://api.rakomi.com';
@@ -123,7 +122,6 @@ export async function startDeviceAuthorization(
       redirect: 'error',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body,
-      signal: requestSignal(undefined, ISSUER_REQUEST_TIMEOUT_MS).signal,
     });
   } catch (err) {
     const detail = err instanceof Error ? err.message : 'Network error';
@@ -192,7 +190,7 @@ export async function pollForDeviceToken(
       redirect: 'error',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body,
-      signal: requestSignal(options.signal, ISSUER_REQUEST_TIMEOUT_MS).signal,
+      signal: options.signal,
     });
   } catch (err) {
     const detail = err instanceof Error ? err.message : 'Network error';

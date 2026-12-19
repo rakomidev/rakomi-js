@@ -46,8 +46,6 @@ export { getErrorMessage } from './types/auth-error.js';
  * handling (the endpoints they call directly rather than through this package's helpers) attach
  * the same field the same way, rather than re-declaring the parser per platform.
  */
-export type { RequestBound, RequestBoundOptions } from './internal/request-bound.js';
-export { boundRequest, DEFAULT_REFRESH_REQUEST_TIMEOUT_MS, DEFAULT_TOKEN_REQUEST_TIMEOUT_MS } from './internal/request-bound.js';
 export { extractRequestId } from './internal/request-id.js';
 
 export { parseAuthConfigResponse } from './auth-config-parser.js';
@@ -63,34 +61,6 @@ export { createJwksCache, JwksUnavailableError } from './jwks-cache.js';
 export { decodeJwtPayload, decodeSession, decodeUser } from './jwt-decode.js';
 export type { OrgClaims, OrgMembershipClaim } from './org-claims.js';
 export { extractOrgClaims } from './org-claims.js';
-export type {
-  AcceptedOrganizationInvitation,
-  ActiveOrganization,
-  CreateOrganizationInput,
-  InviteOrganizationMemberInput,
-  MyOrganizationMembership,
-  MyOrganizationsList,
-  MyPendingOrganizationInvitation,
-  MyPendingOrganizationInvitationsList,
-  Organization,
-  OrganizationError,
-  OrganizationErrorKind,
-  OrganizationInvitationLookup,
-  OrganizationMember,
-  OrganizationMembersList,
-  OrganizationPageInput,
-  OrganizationPagination,
-  OrganizationPendingInvitation,
-  OrganizationPendingInvitationsList,
-  OrganizationResult,
-  OrganizationRole,
-  OrganizationsClient,
-  OrganizationsClientOptions,
-  SentOrganizationInvitation,
-  UpdateOrganizationMemberRoleInput,
-  ValidateOrgInvitationInput,
-} from './organizations.js';
-export { createOrganizationsClient, validateOrgInvitation } from './organizations.js';
 export { hasPermission, hasRole } from './rbac.js';
 export type { AllowedSigningAlgorithm } from './signing-algorithms.js';
 export {
@@ -220,7 +190,6 @@ export { base64url, generatePkce } from './oauth/pkce.js';
 export { assertRedirectUriShape, InvalidRedirectUriError, redirectUriShapeError } from './oauth/redirect-uri.js';
 export {
   browserOfflineBeforeSend,
-  isCancelledRefreshResult,
   isDefinitiveRefreshRejection,
   isRefreshRetryOnceStatus,
   isRequestNeverSent,

@@ -26,7 +26,6 @@
  * with zero runtime dependencies beyond `jose`.
  */
 
-import { parseRetryAfterSeconds } from './errors.js';
 import { extractRequestId } from './internal/request-id.js';
 import type { SdkError, VerifyResult } from './types.js';
 
@@ -59,22 +58,6 @@ export interface AuthzBatchEvaluationItem {
   context?: Record<string, unknown>;
 }
 
-/**
- * How a batch is executed (AuthZEN 1.0 §7.1.2.1). `execute_all` (the default) evaluates every item;
- * `deny_on_first_deny` evaluates in order and the response ends with the first denial;
- * `permit_on_first_permit` evaluates in order and the response ends with the first permit.
- */
-export type AuthzEvaluationsSemantic = 'execute_all' | 'deny_on_first_deny' | 'permit_on_first_permit';
-
-export interface AuthzBatchEvaluationOptions {
-  evaluations_semantic?: AuthzEvaluationsSemantic;
-}
-
-/**
- * One decision per ANSWERED item, in request order. Under a short-circuit semantic the array ends at
- * the stopping item, so it can be shorter than the request's `evaluations`. An item whose evaluation
- * failed is `decision: false` with `context.error`.
- */
 export interface AuthzBatchEvaluationResult {
   evaluations: AuthzEvaluationResult[];
 }
@@ -85,21 +68,8 @@ export interface AuthzSearchPage {
   properties?: Record<string, unknown>;
 }
 
-/** The `page` of a Search response (AuthZEN 1.0 §8.2). `next_token` is `""` on the last page; otherwise send it back as
- * `page.token` with an otherwise identical request to get the next page. */
-export interface AuthzSearchPageResult {
-  next_token: string;
-}
-
 export interface AuthzSearchActionResult {
-  page?: AuthzSearchPageResult;
   results: Array<{ name: string }>;
-}
-
-/** One page of a Subject Search: the subjects of the searched type, `{ type, id }` (a user's id, or a client's client_id). */
-export interface AuthzSearchSubjectResult {
-  page?: AuthzSearchPageResult;
-  results: Array<{ type: string; id: string }>;
 }
 
 /**
@@ -111,7 +81,6 @@ export interface AuthzDiscoveryDocument {
   policy_decision_point: string;
   access_evaluation_endpoint: string;
   access_evaluations_endpoint?: string;
-  search_subject_endpoint?: string;
   search_action_endpoint?: string;
   [key: string]: unknown;
 }
@@ -144,21 +113,10 @@ export interface AuthzEvaluateBatchOptions extends AuthzCallOptions {
   resource?: AuthzenResource;
   action?: AuthzenAction;
   context?: Record<string, unknown>;
-  /** Execution semantic; `execute_all` when omitted. */
-  options?: AuthzBatchEvaluationOptions;
 }
 
 export interface AuthzSearchActionsOptions extends AuthzCallOptions {
   subject: AuthzenSubject;
-  resource: AuthzenResource;
-  context?: Record<string, unknown>;
-  page?: AuthzSearchPage;
-}
-
-/** Subject Search names the subject type only (AuthZEN 1.0 §8.4.1: an id, if sent, is ignored). */
-export interface AuthzSearchSubjectsOptions extends AuthzCallOptions {
-  subject: { type: string; properties?: Record<string, unknown> };
-  action: AuthzenAction;
   resource: AuthzenResource;
   context?: Record<string, unknown>;
   page?: AuthzSearchPage;
@@ -244,9 +202,12 @@ async function safeJson<T>(res: Response): Promise<T | null> {
   }
 }
 
-/** `Retry-After` in whole seconds (RFC 9110 §10.2.3), via the SDK's one parser. */
 function parseRetryAfter(res: Response): number | undefined {
-  return parseRetryAfterSeconds(res.headers.get('retry-after'));
+  const v = res.headers.get('retry-after');
+  if (!v) return undefined;
+  const n = Number(v);
+  if (Number.isFinite(n) && n > 0) return Math.round(n);
+  return undefined;
 }
 
 const DOCS_URL = 'https://docs.rakomi.dev/guides/authzen-pdp';
@@ -392,8 +353,7 @@ export class AuthzClient {
   }
 
   /** POST /access/v1/evaluations — batch (boxcarred) Access Evaluations, up to 20 items per call.
-   * `options.evaluations_semantic` selects whether every item is answered or the response ends at the
-   * first denial / first permit (see {@link AuthzBatchEvaluationResult}). */
+   * Always executed with `execute_all` semantics server-side regardless of any `options` passed. */
   async evaluateBatch(options: AuthzEvaluateBatchOptions): Promise<VerifyResult<AuthzBatchEvaluationResult>> {
     const { accessToken, ...body } = options;
     let res: Response;
@@ -423,9 +383,8 @@ export class AuthzClient {
     return { ok: false, error: await mapEvaluationError(res) };
   }
 
-  /** POST /access/v1/search/action — which action names `subject` may perform on `resource`. Every
-   * returned name decides true on {@link AuthzClient.evaluate} for the same subject and resource;
-   * `resource.type: 'entitlement'` returns the entitlement keys the tenant's plan enables. */
+  /** POST /access/v1/search/action — which action names `subject` may perform on `resource`.
+   * The entitlement axis is not supported by this endpoint (returns an empty result, never an error). */
   async searchActions(options: AuthzSearchActionsOptions): Promise<VerifyResult<AuthzSearchActionResult>> {
     const { accessToken, ...body } = options;
     let res: Response;
@@ -446,40 +405,6 @@ export class AuthzClient {
 
     if (res.status === 200) {
       const parsed = await safeJson<AuthzSearchActionResult>(res);
-      if (!parsed || !Array.isArray(parsed.results)) {
-        return { ok: false, error: networkError('Malformed response body — expected { results: [...] }') };
-      }
-      return { ok: true, data: parsed };
-    }
-
-    return { ok: false, error: await mapEvaluationError(res) };
-  }
-
-  /** POST /access/v1/search/subject — which subjects of `subject.type` (`user` or `client`) of the token's environment
-   * may perform `action` on `resource`. Every result decides true on {@link AuthzClient.evaluate}. The access token must
-   * carry `authz:search_subjects` (`authz:evaluate` does not cover it). Results are paged: a page may hold fewer than
-   * `page.limit` results and still carry a non-empty `page.next_token`; keep sending it back as `page.token` with an
-   * otherwise identical request until it is `""`. */
-  async searchSubjects(options: AuthzSearchSubjectsOptions): Promise<VerifyResult<AuthzSearchSubjectResult>> {
-    const { accessToken, ...body } = options;
-    let res: Response;
-    try {
-      res = await this.fetchImpl(`${this.baseUrl}/access/v1/search/subject`, {
-        method: 'POST',
-        redirect: 'error',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify(body),
-      });
-    } catch (err) {
-      return { ok: false, error: networkError(err instanceof Error ? err.message : 'Network error') };
-    }
-
-    if (res.status === 200) {
-      const parsed = await safeJson<AuthzSearchSubjectResult>(res);
       if (!parsed || !Array.isArray(parsed.results)) {
         return { ok: false, error: networkError('Malformed response body — expected { results: [...] }') };
       }

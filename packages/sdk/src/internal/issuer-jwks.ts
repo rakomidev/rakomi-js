@@ -25,11 +25,8 @@ function isHttpsOrLocalhost(url: URL): boolean {
   return url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
 }
 
-/**
- * Read `jwks_uri` from a discovery document; its `issuer` must equal the expected one exactly, and
- * the `jwks_uri` must be on the origin `documentUrl` (where the document was read) is on.
- */
-export function extractJwksUri(document: unknown, issuer: string, documentUrl: string): string {
+/** Read `jwks_uri` from a discovery document; its `issuer` must equal the expected one exactly. */
+export function extractJwksUri(document: unknown, issuer: string): string {
   const doc = (document ?? {}) as { issuer?: unknown; jwks_uri?: unknown };
   if (typeof doc.issuer !== 'string' || doc.issuer !== issuer) {
     throw new IssuerMismatchError(
@@ -42,9 +39,6 @@ export function extractJwksUri(document: unknown, issuer: string, documentUrl: s
   const parsed = new URL(doc.jwks_uri);
   if (!isHttpsOrLocalhost(parsed)) {
     throw new Error(`jwks_uri for "${issuer}" must use https`);
-  }
-  if (parsed.origin !== new URL(documentUrl).origin) {
-    throw new Error(`jwks_uri for "${issuer}" must be on the origin of its discovery document`);
   }
   return doc.jwks_uri;
 }
@@ -97,6 +91,5 @@ export async function resolveIssuerJwksUri(
   discoveryOrigin?: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<string> {
-  const { document, url } = await firstDiscoveryDocument(issuer, discoveryOrigin, fetchImpl);
-  return extractJwksUri(document, issuer, url);
+  return extractJwksUri((await firstDiscoveryDocument(issuer, discoveryOrigin, fetchImpl)).document, issuer);
 }
