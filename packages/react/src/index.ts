@@ -37,6 +37,8 @@ export type {
 export { isReauthRequiredError, useLinkedAccounts } from './hooks/use-linked-accounts.js';
 export { useOrganization } from './hooks/use-organization.js';
 export { useOrganizationList } from './hooks/use-organization-list.js';
+export type { UseOrganizationsResult } from './hooks/use-organizations.js';
+export { useOrganizations } from './hooks/use-organizations.js';
 export type {
   DeletePasskeyHookInput,
   ListPasskeysHookInput,

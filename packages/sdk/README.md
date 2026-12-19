@@ -67,6 +67,21 @@ Token signatures are verified with a fixed asymmetric algorithm (never read from
 the signing-key set is fetched only from the pinned issuer host, and issuer/audience/expiry are
 enforced. See the [Secure defaults](https://docs.rakomi.dev/sdk/secure-defaults/) guide.
 
+The token endpoint, the device authorization endpoint, the CIBA endpoint and the revocation endpoint are used only when the
+discovery document names them on its own origin (the origin it was read from); otherwise the
+document is refused with `oauth/discovery_untrusted`, and no client secret, code or token is sent.
+The same holds for `jwks_uri`. The same holds for the revocation endpoint.
+
+Every request to the token endpoint ends after 10 seconds (connection, response and body), a refresh
+after 6 seconds, so its one immediate retry still reaches the server while a lost answer is kept. A
+request that times out or is cancelled returns `oauth/network_error`; a cancelled one is never retried.
+Set `timeoutMs` and `fetch` on the client, or `timeoutMs`, `signal` and `fetch` on a call:
+
+```typescript
+const rakomi = new RakomiClient({ apiKey, issuer, clientId, clientSecret, timeoutMs: 8000 });
+const tokens = await rakomi.exchangeCode({ code, codeVerifier, redirectUri, signal: request.signal });
+```
+
 ## Background agents
 
 An agent that must keep working after its human has signed out asks for a background-agent grant
