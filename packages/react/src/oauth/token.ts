@@ -8,6 +8,7 @@
 
 import {
   browserOfflineBeforeSend,
+  isCancelledRefreshResult,
   isRequestNeverSent,
   isSettledRefreshResult,
   parseRetryAfterMs,
@@ -116,6 +117,7 @@ export async function refreshToken(options: {
     send: () => tokenRequest(request, 'refresh'),
     retryOnceTrigger: refreshRetryOnceTriggerOf,
     isSettled: isSettledRefreshResult,
+    cancelled: isCancelledRefreshResult,
   });
   if (outcome.uncertainAfter !== undefined) {
     return { ok: false, error: refreshOutcomeUnknownError(outcome.uncertainAfter), outcomeUnknown: true };

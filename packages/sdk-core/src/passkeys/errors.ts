@@ -51,11 +51,26 @@ export function passkeyError(
 }
 
 /**
+ * The longest wait a `Retry-After` header can ask for: one day. A larger value is read as one day, so a
+ * caller that schedules a retry from it never waits longer (or overflows a timer).
+ */
+export const MAX_RETRY_AFTER_MS = 86_400_000;
+
+const MONTH = '(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)';
+const TIME = '\\d{2}:\\d{2}:\\d{2}';
+/** RFC 9110 §5.6.7: the preferred IMF-fixdate and the two obsolete forms a recipient must still accept. */
+const IMF_FIXDATE = new RegExp(`^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \\d{2} ${MONTH} \\d{4} ${TIME} GMT$`);
+const RFC850_DATE = new RegExp(`^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \\d{2}-${MONTH}-\\d{2} ${TIME} GMT$`);
+const ASCTIME_DATE = new RegExp(`^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) ${MONTH} (?: \\d|\\d{2}) ${TIME} \\d{4}$`);
+
+/**
  * Parse a `Retry-After` header (RFC 9110 §10.2.3) into milliseconds.
  *
- * Both forms are accepted: delta-seconds and an HTTP-date. An absent or unparseable header yields
- * `undefined` — the SDK never invents a backoff, because a fabricated one is worse than none: every
- * client would wake up at the same moment and retry in lockstep.
+ * Accepted: delay-seconds (digits only) and an HTTP-date in any of its three forms (IMF-fixdate, RFC 850,
+ * asctime — asctime carries no zone and is read as GMT). A date in the past is `0`; a value above
+ * {@link MAX_RETRY_AFTER_MS} is capped to it. Anything else (`-5`, `1.5`, free text) yields `undefined`:
+ * the SDK never invents a backoff, because a fabricated one is worse than none — every client would wake
+ * up at the same moment and retry in lockstep.
  */
 export function parseRetryAfterMs(header: string | null | undefined, now: number): number | undefined {
   if (typeof header !== 'string') return undefined;
@@ -63,13 +78,15 @@ export function parseRetryAfterMs(header: string | null | undefined, now: number
   if (value === '') return undefined;
 
   if (/^\d+$/.test(value)) {
-    return Number(value) * 1000;
+    return Math.min(Number(value) * 1000, MAX_RETRY_AFTER_MS);
   }
 
-  const asDate = Date.parse(value);
-  if (Number.isNaN(asDate)) return undefined;
-  const delta = asDate - now;
-  return delta > 0 ? delta : 0;
+  let at: number;
+  if (IMF_FIXDATE.test(value) || RFC850_DATE.test(value)) at = Date.parse(value);
+  else if (ASCTIME_DATE.test(value)) at = Date.parse(`${value} GMT`);
+  else return undefined;
+  if (Number.isNaN(at)) return undefined;
+  return Math.min(Math.max(0, at - now), MAX_RETRY_AFTER_MS);
 }
 
 /**
