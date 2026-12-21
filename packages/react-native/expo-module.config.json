@@ -1,9 +1,0 @@
-{
-  "platforms": ["apple", "android"],
-  "apple": {
-    "modules": ["RakomiDpopModule"]
-  },
-  "android": {
-    "modules": ["com.rakomi.reactnative.dpop.RakomiDpopModule"]
-  }
-}

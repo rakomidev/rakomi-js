@@ -31,7 +31,6 @@ import {
   ALLOWED_SIGNING_ALGORITHMS,
   type AuthError,
   base64url,
-  boundRequest,
   createIssuerJwksUriResolver,
   createJwksCache,
   decodeSession,
@@ -40,7 +39,6 @@ import {
   discoveryOriginFor,
   getErrorMessage,
   type HttpClient,
-  isCancelledRefreshResult,
   isSettledRefreshResult,
   issuerDiscoveryUrls,
   type IssuerJwksUriResolver,
@@ -67,7 +65,6 @@ import type { DpopSession } from './dpop-session.js';
 import {
   DISCOVERY_UNAVAILABLE,
   type DiscoveryEndpointName,
-  isEmptyRevocationEndpoint,
   readDiscoveryDocument,
 } from './issuer-discovery.js';
 
@@ -1179,19 +1176,11 @@ export class TokenRuntime {
         throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'revocation_endpoint_missing' }, false);
       }
     }
-    const bound = boundRequest();
-    try {
-      return await bound.guard(
-        this.http.fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
-          body: new URLSearchParams({ token, token_type_hint: tokenTypeHint, client_id: this.clientId }),
-          signal: bound.signal,
-        }),
-      );
-    } finally {
-      bound.dispose();
-    }
+    return this.http.fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      body: new URLSearchParams({ token, token_type_hint: tokenTypeHint, client_id: this.clientId }),
+    });
   }
 
   private async logoutOnce(accessToken: string): Promise<Response> {
@@ -1208,19 +1197,15 @@ export class TokenRuntime {
       } catch {
         throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'dpop_prover_unavailable' }, false);
       }
-      return this.boundedLogoutFetch(endpoint, { Authorization: `DPoP ${accessToken}`, DPoP: proof, Accept: 'application/json' });
+      return this.http.fetch(endpoint, {
+        method: 'POST',
+        headers: { Authorization: `DPoP ${accessToken}`, DPoP: proof, Accept: 'application/json' },
+      });
     }
-    return this.boundedLogoutFetch(endpoint, { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' });
-  }
-
-  /** The logout request, ended at the request bound (10 s) like the revocation. */
-  private async boundedLogoutFetch(endpoint: string, headers: Record<string, string>): Promise<Response> {
-    const bound = boundRequest();
-    try {
-      return await bound.guard(this.http.fetch(endpoint, { method: 'POST', headers, signal: bound.signal }));
-    } finally {
-      bound.dispose();
-    }
+    return this.http.fetch(endpoint, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+    });
   }
 
   /**
@@ -1284,7 +1269,7 @@ export class TokenRuntime {
       ['token_endpoint', 'tokenEndpoint'],
     ] as const) {
       const value = read.doc[name];
-      if (typeof value === 'string' && !isEmptyRevocationEndpoint(name, value)) metadata[field] = value;
+      if (typeof value === 'string') metadata[field] = value;
     }
     this.issuerMetadataCached = metadata;
     return metadata;
@@ -1644,7 +1629,6 @@ export class TokenRuntime {
         }),
       retryOnceTrigger: refreshRetryOnceTriggerOf,
       isSettled: isSettledRefreshResult,
-      cancelled: isCancelledRefreshResult,
     });
     const result =
       outcome.uncertainAfter !== undefined

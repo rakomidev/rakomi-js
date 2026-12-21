@@ -32,8 +32,8 @@ export async function resolveAuthorizationEndpoint(
 
 /**
  * The RFC 7009 `revocation_endpoint` of `issuer`, read from its discovery document; it must be on
- * the origin the document was read from (the client's credentials go there), otherwise the
- * document is refused (`oauth/discovery_untrusted`). Same answers and caching as {@link resolveAuthorizationEndpoint}.
+ * the origin the document was read from (the client's credentials go there), otherwise
+ * `oauth/endpoint_missing`. Same answers and caching as {@link resolveAuthorizationEndpoint}.
  */
 export async function resolveRevocationEndpoint(
   issuer: string,

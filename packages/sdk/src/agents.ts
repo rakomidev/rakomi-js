@@ -13,7 +13,6 @@
  * consumed BY agents and end users, not by tenant admins managing agents.
  */
 
-import { parseRetryAfterSeconds } from './errors.js';
 import { extractRequestId } from './internal/request-id.js';
 import type { SdkError, VerifyResult } from './types.js';
 
@@ -105,9 +104,12 @@ async function safeJson<T>(res: Response): Promise<T | null> {
   }
 }
 
-/** `Retry-After` in whole seconds (RFC 9110 §10.2.3), via the SDK's one parser. */
 function parseRetryAfter(res: Response): number | undefined {
-  return parseRetryAfterSeconds(res.headers.get('retry-after'));
+  const v = res.headers.get('retry-after');
+  if (!v) return undefined;
+  const n = Number(v);
+  if (Number.isFinite(n) && n > 0) return Math.round(n);
+  return undefined;
 }
 
 function networkError(message: string): SdkError {

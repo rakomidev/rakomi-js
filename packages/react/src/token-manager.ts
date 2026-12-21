@@ -972,6 +972,7 @@ export class TokenManager {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'X-API-Key': this.clientId,
           'Authorization': `Bearer ${token}`,
         },
         body: JSON.stringify({ org_id: orgId }),

@@ -8,7 +8,7 @@
  * only on localhost), or the document is refused whole. No endpoint is ever guessed.
  */
 
-import { type AuthError, boundRequest, discoveryOriginFor, getErrorMessage, issuerDiscoveryUrls } from '@rakomi/sdk-core';
+import { type AuthError, discoveryOriginFor, getErrorMessage, issuerDiscoveryUrls } from '@rakomi/sdk-core';
 
 import type { SdkFetchFn } from '../lib/fetch-client.js';
 
@@ -153,7 +153,6 @@ export function createIssuerMetadataSource(options: {
   fetch: SdkFetchFn;
 }): IssuerMetadataSource {
   let cachedDocument: Record<string, unknown> | null = null;
-  let documentOrigin: string | undefined;
   /** The discovery document naming the configured issuer; throws `SignOutAttemptError`. */
   async function document(): Promise<Record<string, unknown>> {
     if (cachedDocument) return cachedDocument;
@@ -177,7 +176,6 @@ export function createIssuerMetadataSource(options: {
         throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'discovery_untrusted' }, false);
       }
       cachedDocument = doc;
-      documentOrigin = new URL(url).origin;
       return doc;
     }
     if (lastError instanceof SignOutAttemptError) throw lastError;
@@ -197,11 +195,8 @@ export function createIssuerMetadataSource(options: {
         ['end_session_endpoint', 'endSessionEndpoint'],
       ] as const) {
         const value = doc[name];
-        if (value === undefined || value === null || (name === 'revocation_endpoint' && value === '')) continue;
+        if (value === undefined || value === null) continue;
         if (!isHttpsOrLocalhost(value)) {
-          throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'discovery_untrusted' }, false);
-        }
-        if ((field === 'tokenEndpoint' || field === 'revocationEndpoint') && documentOrigin !== undefined && new URL(value).origin !== documentOrigin) {
           throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'discovery_untrusted' }, false);
         }
         metadata[field] = value;
@@ -257,15 +252,6 @@ export async function endServerSession(input: EndServerSessionInput): Promise<Se
   const backoffMs = input.backoffMs ?? SIGN_OUT_BACKOFF_MS;
   const sleep = input.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
-  const boundedFetch = async (url: string, init: Parameters<SdkFetchFn>[1]): Promise<Response> => {
-    const bound = boundRequest();
-    try {
-      return await bound.guard(input.fetch(url, { ...init, signal: bound.signal }));
-    } finally {
-      bound.dispose();
-    }
-  };
-
   const revokeOnce = async (token: string, tokenTypeHint: 'refresh_token' | 'access_token'): Promise<Response> => {
     let metadata: IssuerMetadata;
     try {
@@ -277,7 +263,7 @@ export async function endServerSession(input: EndServerSessionInput): Promise<Se
     if (metadata.revocationEndpoint === undefined) {
       throw new SignOutAttemptError({ code: 'INVALID_CONFIG', message: 'revocation_endpoint_missing' }, false);
     }
-    return boundedFetch(metadata.revocationEndpoint, {
+    return input.fetch(metadata.revocationEndpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
       body: new URLSearchParams({ token, token_type_hint: tokenTypeHint, client_id: input.clientId }),
@@ -285,7 +271,7 @@ export async function endServerSession(input: EndServerSessionInput): Promise<Se
   };
 
   const logoutOnce = (accessToken: string): Promise<Response> =>
-    boundedFetch(input.logoutEndpoint, {
+    input.fetch(input.logoutEndpoint, {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
     });

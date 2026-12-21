@@ -27,14 +27,6 @@ const ENDPOINT_NAMES: readonly IssuerEndpointName[] = [
 
 type IssuerEndpoints = Partial<Record<IssuerEndpointName, string>>;
 
-/** Endpoints that receive the client's credentials, a code or a token: on the document's origin, or the document is refused. */
-const SAME_ORIGIN_ENDPOINTS: ReadonlySet<IssuerEndpointName> = new Set([
-  'token_endpoint',
-  'device_authorization_endpoint',
-  'backchannel_authentication_endpoint',
-  'revocation_endpoint',
-]);
-
 const DISCOVERY_TIMEOUT_MS = 5000;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 /** A failed read is kept this long, so a refresh loop against a document that is down stays cheap. */
@@ -142,13 +134,7 @@ function endpointsOf(doc: unknown, issuer: string, documentUrl: string): VerifyR
         error: OAUTH_DISCOVERY_UNTRUSTED(`${name} must be an https URL without credentials or fragment`),
       };
     }
-    const onDocumentOrigin = new URL(value as string).origin === new URL(documentUrl).origin;
-    if (SAME_ORIGIN_ENDPOINTS.has(name) && !onDocumentOrigin) {
-      return {
-        ok: false,
-        error: OAUTH_DISCOVERY_UNTRUSTED(`${name} must be on the origin of the discovery document`),
-      };
-    }
+    if (name === 'revocation_endpoint' && new URL(value as string).origin !== new URL(documentUrl).origin) continue;
     endpoints[name] = new URL(value as string).href;
   }
   return { ok: true, data: endpoints };

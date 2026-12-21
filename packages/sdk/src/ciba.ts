@@ -14,7 +14,6 @@
 import { clientBasicAuthorization } from './internal/client-basic-auth.js';
 import { resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
 import { extractRequestId } from './internal/request-id.js';
-import { ISSUER_REQUEST_TIMEOUT_MS, requestSignal } from './internal/request-timeout.js';
 import { CIBA_GRANT_TYPE } from './internal/shared-constants.js';
 import type { SdkError, VerifyResult } from './types.js';
 
@@ -154,7 +153,6 @@ export async function initiateCiba(
         Authorization: clientBasicAuthorization(ctx.clientId, ctx.clientSecret),
       },
       body: params.toString(),
-      signal: requestSignal(undefined, ISSUER_REQUEST_TIMEOUT_MS).signal,
     });
   } catch (err) {
     return {
@@ -229,7 +227,6 @@ export async function pollCiba(
         Authorization: clientBasicAuthorization(ctx.clientId, ctx.clientSecret),
       },
       body: params.toString(),
-      signal: requestSignal(undefined, ISSUER_REQUEST_TIMEOUT_MS).signal,
     });
   } catch (err) {
     return {
