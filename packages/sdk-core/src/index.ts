@@ -195,7 +195,7 @@ export { asOpaqueUserHandle,PasskeyCeremonyError } from './passkeys/types.js';
 export { rateLimitedError } from './rate-limit.js';
 
 export type { AuthTimeMaxAgeFailure } from './oauth/auth-time.js';
-export { AUTH_TIME_CLOCK_TOLERANCE_SECONDS, authTimeMaxAgeFailure, MAX_AGE_ZERO_WINDOW_SECONDS } from './oauth/auth-time.js';
+export { AUTH_TIME_CLOCK_TOLERANCE_SECONDS, authTimeMaxAgeFailure } from './oauth/auth-time.js';
 export type { AuthenticationRequestOptions, BuildAuthorizationUrlInput } from './oauth/authorize.js';
 export {
   authenticationRequestParameters,

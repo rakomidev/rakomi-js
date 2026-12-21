@@ -114,7 +114,7 @@ export class RakomiClient {
   readonly users: { readonly me: { readonly agents: AgentsClient } };
   /**
    * Experimental AuthZEN Authorization API 1.0 subset PDP-client (`authz.evaluate/.evaluateBatch/
-   * .searchSubjects/.searchActions/.discover`). Requires an end-user or M2M/agent JWT per call — NOT the SDK's own API
+   * .searchSubjects/.searchResources/.searchActions/.discover`). Requires an end-user or M2M/agent JWT per call — NOT the SDK's own API
    * key. See {@link AuthzClient}'s module doc comment and docs.rakomi.dev/guides/authzen-pdp before use.
    */
   readonly authz: AuthzClient;

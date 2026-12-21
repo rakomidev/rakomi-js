@@ -184,6 +184,8 @@ export type {
   AuthzSearchActionsOptions,
   AuthzSearchPage,
   AuthzSearchPageResult,
+  AuthzSearchResourceResult,
+  AuthzSearchResourcesOptions,
   AuthzSearchSubjectResult,
   AuthzSearchSubjectsOptions,
 } from './authz.js';

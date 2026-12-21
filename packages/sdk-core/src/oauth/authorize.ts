@@ -23,8 +23,7 @@ export interface AuthenticationRequestOptions {
   /**
    * `max_age` in seconds: the longest time since the user last authenticated. A non-negative safe
    * integer (at most 2^53 - 1); any other value throws {@link InvalidAuthorizationParameterError}.
-   * Rakomi treats `0` like `prompt=login`: a sign-in from the last 5 minutes is accepted, an older
-   * one is asked again. `max_age` needs the `openid` scope, since the `auth_time` it is checked
+   * Rakomi treats `0` like `prompt=login`: the user must sign in during this request; a recent session no longer counts. `max_age` needs the `openid` scope, since the `auth_time` it is checked
    * against comes in the ID token: {@link buildAuthorizationUrl} throws without it. `null` is not
    * sent.
    */

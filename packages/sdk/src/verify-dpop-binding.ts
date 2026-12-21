@@ -14,15 +14,17 @@ const NATURAL_PAIRING: Record<string, Record<string, string>> = {
   EC: { 'P-256': 'ES256' },
   OKP: { Ed25519: 'EdDSA' },
 };
-/** Public members allowed in the proof's `jwk` header, per key type. */
+/** Public members kept from the proof's `jwk` header, per key type. */
 const PUBLIC_JWK_MEMBERS: Record<string, readonly string[]> = {
   EC: ['kty', 'crv', 'x', 'y'],
   OKP: ['kty', 'crv', 'x'],
 };
+/** Private-key members (RFC 7518 §6), for every key type: a `jwk` carrying one is refused (RFC 9449 §4.3). */
+const PRIVATE_JWK_MEMBERS: readonly string[] = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'];
 
-/** Proof `iat` acceptance window, seconds (RFC 9449 §11.1). */
+/** Proof `iat` acceptance window, seconds (RFC 9449 §11.1); the same on both sides, like the Rakomi API. */
 export const DPOP_IAT_PAST_WINDOW_SECONDS = 60;
-export const DPOP_IAT_FUTURE_WINDOW_SECONDS = 5;
+export const DPOP_IAT_FUTURE_WINDOW_SECONDS = 60;
 
 const JTI_MIN_LENGTH = 16;
 const JTI_MAX_LENGTH = 128;
@@ -116,15 +118,18 @@ async function checkProof(
   const allowedMembers = typeof kty === 'string' ? PUBLIC_JWK_MEMBERS[kty] : undefined;
   if (!allowedMembers) reject('alg_rejected');
   for (const member of Object.keys(jwkRecord)) {
-    if (!allowedMembers.includes(member)) reject('private_jwk_params');
+    if (PRIVATE_JWK_MEMBERS.includes(member)) reject('private_jwk_params');
   }
+  const publicJwk: Record<string, string> = {};
   for (const member of allowedMembers) {
-    if (typeof jwkRecord[member] !== 'string') reject('malformed');
+    const value = jwkRecord[member];
+    if (typeof value !== 'string') reject('malformed');
+    publicJwk[member] = value;
   }
   const pairing = NATURAL_PAIRING[kty as string]!;
-  const crv = jwkRecord.crv as string;
+  const crv = publicJwk.crv!;
   if (!Object.prototype.hasOwnProperty.call(pairing, crv) || pairing[crv] !== alg) reject('alg_rejected');
-  const jwk = jwkRecord as JWK;
+  const jwk = publicJwk as JWK;
 
   let payload: Record<string, unknown>;
   try {

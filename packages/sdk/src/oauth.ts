@@ -25,6 +25,7 @@ import {
   parseRetryAfterSeconds,
   RakomiError,
 } from './errors.js';
+import { isEpochSeconds } from './internal/auth-time.js';
 import { resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
 import { redirectUriShapeError } from './internal/redirect-uri.js';
 import { isRefreshRetryOnceStatus, isRequestNeverSent, refreshWithOneImmediateRetry } from './internal/refresh-retry-once.js';
@@ -692,12 +693,17 @@ function idTokenCheckOf(options: OAuthExchangeOptions, clientId: string): Verify
   if (options.maxAge !== undefined && (!Number.isSafeInteger(options.maxAge) || options.maxAge < 0)) {
     throw new RakomiError(OAUTH_INVALID_REQUEST('maxAge must be a non-negative integer number of seconds'));
   }
+  if (options.maxAge !== undefined && !isEpochSeconds(options.authorizationRequestedAt)) {
+    throw new RakomiError(OAUTH_INVALID_REQUEST('authorizationRequestedAt (epoch seconds) is required with maxAge'));
+  }
   if (options.issuer === undefined || options.issuer === '') throw new RakomiError(CONFIG_MISSING_ISSUER());
   return {
     issuer: options.issuer,
     clientId,
     nonce: options.nonce,
-    ...(options.maxAge !== undefined ? { maxAge: options.maxAge } : {}),
+    ...(options.maxAge !== undefined
+      ? { maxAge: options.maxAge, authorizationRequestedAt: options.authorizationRequestedAt }
+      : {}),
     ...(options.jwksUrl !== undefined ? { jwksUrl: options.jwksUrl } : {}),
   };
 }

@@ -494,7 +494,8 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
             if (requestedMaxAge !== undefined) {
               const failure = authTimeMaxAgeFailure(
                 decodeJwtPayload(keptIdToken)?.['auth_time'],
-                requestedMaxAge,
+                requestedMaxAge.maxAge,
+                requestedMaxAge.requestedAt,
                 Math.floor(Date.now() / 1000),
                 AUTH_TIME_CLOCK_TOLERANCE_SECONDS,
               );
@@ -742,6 +743,7 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
       };
       authenticationRequestParameters(authentication);
 
+      const requestedAt = Math.floor(Date.now() / 1000);
       const { codeVerifier, codeChallenge } = await generatePKCE();
       const state = generateState();
       const nonce = generateNonce();
@@ -766,7 +768,7 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
       }
       setSessionItem(`rakomi:${clientId}:nonce`, pendingNonceEntry(state, nonce));
       if (authentication.maxAge != null) {
-        setSessionItem(`rakomi:${clientId}:max_age`, pendingMaxAgeEntry(state, authentication.maxAge));
+        setSessionItem(`rakomi:${clientId}:max_age`, pendingMaxAgeEntry(state, authentication.maxAge, requestedAt));
       } else {
         removeSessionItem(`rakomi:${clientId}:max_age`);
       }

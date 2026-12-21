@@ -21,7 +21,7 @@ import {
   TOKEN_MISSING_CLAIMS,
   TOKEN_NOT_YET_VALID,
 } from './errors.js';
-import { authTimeMaxAgeFailure } from './internal/auth-time.js';
+import { authTimeMaxAgeFailure, isEpochSeconds } from './internal/auth-time.js';
 import { isAllowedSigningAlgorithm } from './internal/signing-algorithms.js';
 import { JwksCache } from './jwks-cache.js';
 import type { IdTokenPayload, SdkError, VerifyIdTokenOptions, VerifyResult } from './types.js';
@@ -80,15 +80,16 @@ function nonceEquals(claim: unknown, expected: string): boolean {
  * HMAC are refused), `typ` `JWT`, `iss` (exact), `aud` (your `clientId`, exactly), `azp` (when present
  * or when `aud` names more than one party), `exp` and `iat`, the `nonce` claim against the nonce your
  * authorization request sent (step 11; compared in constant time, a missing claim is a mismatch), and,
- * with `maxAge`, `auth_time` within it (a 60 s tolerance both ways; `maxAge` 0 accepts a sign-in from
- * the last 5 minutes).
+ * with `maxAge`, `auth_time` within it, counted from `authorizationRequestedAt` (a 60 s tolerance both ways; `maxAge` 0
+ * requires a sign-in made after your authorization request started, so a user who takes minutes to sign in still passes).
+ * `maxAge` requires `authorizationRequestedAt`.
  */
 export async function verifyIdToken(
   idToken: string,
   options: VerifyIdTokenOptions,
 ): Promise<VerifyResult<IdTokenPayload>> {
   try {
-    const { issuer, jwksUrl, clientId, nonce, maxAge } = options ?? ({} as VerifyIdTokenOptions);
+    const { issuer, jwksUrl, clientId, nonce, maxAge, authorizationRequestedAt } = options ?? ({} as VerifyIdTokenOptions);
     if (issuer === undefined || issuer === null) return { ok: false, error: CONFIG_MISSING_ISSUER() };
     if (!isHttpsUrl(issuer)) return { ok: false, error: TOKEN_INVALID_ISSUER() };
     if (jwksUrl !== undefined && !isHttpsUrl(jwksUrl)) return { ok: false, error: TOKEN_MALFORMED() };
@@ -100,6 +101,12 @@ export async function verifyIdToken(
     }
     if (maxAge !== undefined && (!Number.isSafeInteger(maxAge) || maxAge < 0)) {
       return { ok: false, error: OAUTH_INVALID_REQUEST('maxAge must be a non-negative integer number of seconds') };
+    }
+    if (maxAge !== undefined && !isEpochSeconds(authorizationRequestedAt)) {
+      return {
+        ok: false,
+        error: OAUTH_INVALID_REQUEST('authorizationRequestedAt (epoch seconds) is required with maxAge'),
+      };
     }
 
     const rawTolerance =
@@ -142,7 +149,12 @@ export async function verifyIdToken(
     if (!nonceEquals(payload.nonce, nonce)) return { ok: false, error: ID_TOKEN_NONCE_MISMATCH() };
 
     if (maxAge !== undefined) {
-      const failure = authTimeMaxAgeFailure(payload.auth_time, maxAge, Math.floor(Date.now() / 1000));
+      const failure = authTimeMaxAgeFailure(
+        payload.auth_time,
+        maxAge,
+        authorizationRequestedAt as number,
+        Math.floor(Date.now() / 1000),
+      );
       if (failure !== undefined) return { ok: false, error: ID_TOKEN_AUTH_TIME_REFUSED(failure) };
     }
 

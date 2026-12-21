@@ -857,7 +857,7 @@ export interface AuthorizeUrlOptions {
   prompt?: string | null;
   /**
    * `max_age` in seconds since the user last authenticated. Rakomi treats `0` like
-   * `prompt=login`: a sign-in from the last 5 minutes is accepted, an older one is asked again.
+   * `prompt=login`: the user must sign in during this request; a recent session no longer counts.
    * Must be a non-negative integer; any other value throws `oauth/invalid_request`. This helper
    * does not verify tokens: pass the same `maxAge` with the `nonce` to `exchangeCode`, which then
    * checks the ID token's `auth_time`. `null` is not sent.
@@ -956,6 +956,12 @@ export interface OAuthExchangeOptions extends TokenEndpointRequestOptions {
   /** The `maxAge` the authorization request sent; with `nonce`, the ID token's `auth_time` must satisfy it. */
   maxAge?: number;
   /**
+   * When your app started the authorization request (built its authorize URL), in epoch seconds:
+   * `Math.floor(Date.now() / 1000)` taken then and kept with the pending request. Required with
+   * `maxAge`: the ID token's `auth_time` is counted from it, not from the time of the code exchange.
+   */
+  authorizationRequestedAt?: number;
+  /**
    * The issuer of your environment, exactly (the `iss` its tokens carry, https). Required: the code
    * is sent to the `token_endpoint` of this issuer's discovery document (fetched from `baseUrl` for a
    * platform issuer), and with `nonce` the ID token must name it. `RakomiClient` fills it from its
@@ -976,6 +982,13 @@ export interface VerifyIdTokenOptions {
   nonce: string;
   /** The `maxAge` your authorization request sent, if any; `auth_time` must then satisfy it. */
   maxAge?: number;
+  /**
+   * When your app started the authorization request (built its authorize URL), in epoch seconds:
+   * `Math.floor(Date.now() / 1000)` taken then and kept with the pending request. Required with
+   * `maxAge`: `auth_time` is counted from it (a sign-in may be at most `maxAge` plus 60 seconds
+   * older), not from the time of this call.
+   */
+  authorizationRequestedAt?: number;
   /** JWKS URL. Default: the `jwks_uri` of the issuer's discovery document. Must be https. */
   jwksUrl?: string;
   /** Clock skew tolerance for `exp` and `iat`, in seconds. Default 30, clamped to [0, 120]. */

@@ -78,7 +78,7 @@ function base64url(buf: Buffer): string {
 
 /**
  * RFC 7523 §2.2 `private_key_jwt` client-assertion, signed with the install's OWN local key.
- * `iss === sub === clientId` (the CIMD URL); `aud` is the token endpoint's own audience. Every field
+ * `iss === sub === clientId` (the CIMD URL); `aud` is the authorization server's issuer, the sole audience value (draft-ietf-oauth-rfc7523bis §4). Every field
  * mirrors what `client-assertion.ts`'s `verifyClientAssertion` requires server-side — this is a
  * from-scratch compact-JWS builder, not a copy of any server code (the CLI ships zero runtime deps).
  */

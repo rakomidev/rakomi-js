@@ -106,7 +106,8 @@ token), sends a real invitation e-mail, and is refused under `--ci` — see
 
 - **Your session lives in your OS keychain** — macOS Keychain, the Linux Secret Service (via
   `secret-tool`), or a Data-Protection-API-encrypted file on Windows — whichever is available.
-  `rakomi whoami` names the exact backend in use. When none is available (or you pass
+  On macOS the Keychain holds a random encryption key and the session itself is stored encrypted
+  (AES-256-GCM) in a file in the CLI config directory. `rakomi whoami` names the exact backend in use. When none is available (or you pass
   `--no-keychain`, or `CI` is set), the CLI falls back to a `0600` file under
   `~/.config/rakomi/session.json` (or `RAKOMI_CONFIG_DIR` if set) and prints a one-line notice the
   first time it does. An existing `0600` file from an older install is imported into the keychain

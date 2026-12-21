@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
@@ -272,11 +273,34 @@ function keychainReadFailure(backendLabel: string, cause: unknown): CliError {
   return new CliError(`Could not read your session from ${backendLabel}: ${detail}`);
 }
 
-/** macOS Keychain, via the `security` CLI that ships with every macOS install — no native module. */
+/** Quotes one `security -i` command word (double quotes, backslash-escaped). */
+function securityQuote(word: string): string {
+  return `"${word.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
+}
+
+/** Envelope file format version (first byte of the file; also the first byte of the AAD). */
+const MAC_ENVELOPE_VERSION = 1;
+const MAC_NONCE_BYTES = 12;
+const MAC_TAG_BYTES = 16;
+
+/**
+ * macOS: the Keychain holds ONE random 256-bit encryption key; the session itself is stored
+ * AES-256-GCM-encrypted in a file under the CLI config directory.
+ *
+ * Why not the session in the Keychain directly: the value must reach `security` on STDIN (never an
+ * argv), and `security -i` cuts its input line at about 4 KB — a real session JSON is larger, so a
+ * login would fail. The key (64 hex characters) fits easily.
+ *
+ * File layout: `version(1) | nonce(12) | ciphertext | tag(16)`. The nonce is fresh on every write.
+ * AAD = `version | service | account`, so a file copied to another service/account does not decrypt.
+ * Residual: an attacker who can read BOTH the file and the Keychain item (same user, unlocked
+ * keychain) gets the session — the same exposure as the Keychain item itself.
+ */
 export class MacKeychainBackend implements KeychainBackend {
   readonly name = 'macos-keychain';
 
   constructor(
+    private readonly dir: string,
     private readonly execFileSyncFn: ExecFileSyncLike = realExecFileSync,
     private readonly platform: string = process.platform,
   ) {}
@@ -291,22 +315,110 @@ export class MacKeychainBackend implements KeychainBackend {
     }
   }
 
-  get(service: string, account: string): string | null {
+  private filePath(service: string, account: string): string {
+    return join(this.dir, `${service}.${account}.enc`);
+  }
+
+  private keyService(service: string): string {
+    return `${service}-envelope-key`;
+  }
+
+  private aad(service: string, account: string): Buffer {
+    return Buffer.concat([Buffer.from([MAC_ENVELOPE_VERSION]), Buffer.from(`|${service}|${account}`, 'utf8')]);
+  }
+
+  /** The Keychain-held key, or `null` when none exists (exit 44). Any other failure is surfaced, formatted. */
+  private readKey(service: string, account: string): Buffer | null {
+    let out: string;
     try {
-      const out = this.execFileSyncFn('security', ['find-generic-password', '-a', account, '-s', service, '-w']);
-      const value = out.trim();
-      return value.length > 0 ? value : null;
+      out = this.execFileSyncFn('security', ['find-generic-password', '-a', account, '-s', this.keyService(service), '-w']);
     } catch (e) {
       if (e instanceof ExecFileFailure && e.status === 44) return null;
       throw keychainReadFailure('macOS Keychain', e);
     }
+    const hex = out.trim();
+    if (!/^[0-9a-f]{64}$/.test(hex)) {
+      throw new CliError('Your session encryption key in the macOS Keychain is malformed. Run `rakomi logout` and sign in again.');
+    }
+    return Buffer.from(hex, 'hex');
+  }
+
+  /** Creates the key once (random 32 bytes), writing it through `security -i` on stdin — never an argv. */
+  private createKey(service: string, account: string): Buffer {
+    const key = randomBytes(32);
+    const hexText = Buffer.from(key.toString('hex'), 'utf8').toString('hex');
+    const command = `add-generic-password -a ${securityQuote(account)} -s ${securityQuote(this.keyService(service))} -X ${hexText} -U\n`;
+    this.execFileSyncFn('security', ['-i'], { input: command });
+    const stored = this.readKey(service, account);
+    if (stored === null || !stored.equals(key)) {
+      throw new CliError('Could not save your session key to the macOS Keychain.');
+    }
+    return key;
+  }
+
+  get(service: string, account: string): string | null {
+    const path = this.filePath(service, account);
+    let blob: Buffer;
+    try {
+      blob = readFileSync(path);
+    } catch {
+      return null;
+    }
+    const key = this.readKey(service, account);
+    if (key === null) {
+      try {
+        rmSync(path, { force: true });
+      } catch {
+      }
+      return null;
+    }
+    const corrupt = (): CliError => new CliError('Your stored session could not be decrypted (the file or its Keychain key was changed). Run `rakomi logout` and sign in again.');
+    if (blob.length < 1 + MAC_NONCE_BYTES + MAC_TAG_BYTES || blob[0] !== MAC_ENVELOPE_VERSION) throw corrupt();
+    const nonce = blob.subarray(1, 1 + MAC_NONCE_BYTES);
+    const tag = blob.subarray(blob.length - MAC_TAG_BYTES);
+    const ciphertext = blob.subarray(1 + MAC_NONCE_BYTES, blob.length - MAC_TAG_BYTES);
+    try {
+      const decipher = createDecipheriv('aes-256-gcm', key, nonce, { authTagLength: MAC_TAG_BYTES });
+      decipher.setAAD(this.aad(service, account));
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    } catch {
+      throw corrupt();
+    }
   }
 
   set(service: string, account: string, value: string): void {
-    this.execFileSyncFn('security', ['add-generic-password', '-a', account, '-s', service, '-w', value, '-U']);
+    const key = this.readKey(service, account) ?? this.createKey(service, account);
+    const nonce = randomBytes(MAC_NONCE_BYTES);
+    const cipher = createCipheriv('aes-256-gcm', key, nonce, { authTagLength: MAC_TAG_BYTES });
+    cipher.setAAD(this.aad(service, account));
+    const ciphertext = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+    const blob = Buffer.concat([Buffer.from([MAC_ENVELOPE_VERSION]), nonce, ciphertext, cipher.getAuthTag()]);
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    const path = this.filePath(service, account);
+    const tmp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
+    try {
+      writeFileSync(tmp, blob, { mode: 0o600 });
+      renameSync(tmp, path);
+    } catch (e) {
+      rmSync(tmp, { force: true });
+      throw e;
+    }
+    try {
+      chmodSync(path, 0o600);
+    } catch {
+    }
   }
 
   delete(service: string, account: string): void {
+    try {
+      rmSync(this.filePath(service, account), { force: true });
+    } catch {
+    }
+    try {
+      this.execFileSyncFn('security', ['delete-generic-password', '-a', account, '-s', this.keyService(service)]);
+    } catch {
+    }
     try {
       this.execFileSyncFn('security', ['delete-generic-password', '-a', account, '-s', service]);
     } catch {
@@ -360,6 +472,13 @@ export class LinuxSecretToolBackend implements KeychainBackend {
  * generic credential's password back from `cmdkey`, so DPAPI-encrypted-at-rest is the honest,
  * accurate description of what this backend actually does.
  */
+/** DPAPI encrypt: base64 plaintext on STDIN, base64 ciphertext on stdout. A constant: no value in any argv. */
+const DPAPI_PROTECT_STDIN_SCRIPT =
+  "[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()), $null, 'CurrentUser'))";
+/** DPAPI decrypt: base64 ciphertext on STDIN, UTF-8 plaintext on stdout. A constant: no value in any argv. */
+const DPAPI_UNPROTECT_STDIN_SCRIPT =
+  "[Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()), $null, 'CurrentUser'))";
+
 export class WindowsDpapiBackend implements KeychainBackend {
   readonly name = 'windows-dpapi';
 
@@ -389,8 +508,9 @@ export class WindowsDpapiBackend implements KeychainBackend {
     }
     if (cipherB64.length === 0) return null;
     try {
-      const script = `[Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String('${cipherB64}'), $null, 'CurrentUser'))`;
-      const out = this.execFileSyncFn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]);
+      const out = this.execFileSyncFn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', DPAPI_UNPROTECT_STDIN_SCRIPT], {
+        input: cipherB64,
+      });
       const value = out.trim();
       return value.length > 0 ? value : null;
     } catch {
@@ -401,8 +521,9 @@ export class WindowsDpapiBackend implements KeychainBackend {
   set(service: string, account: string, value: string): void {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const valueB64 = Buffer.from(value, 'utf8').toString('base64');
-    const script = `[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Convert]::FromBase64String('${valueB64}'), $null, 'CurrentUser'))`;
-    const cipherB64 = this.execFileSyncFn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]).trim();
+    const cipherB64 = this.execFileSyncFn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', DPAPI_PROTECT_STDIN_SCRIPT], {
+      input: valueB64,
+    }).trim();
     const path = this.filePath(service, account);
     writeFileSync(path, cipherB64 + '\n', { mode: 0o600 });
     try {
@@ -529,7 +650,7 @@ export function resolveStores(env: CliEnv, opts: ResolveStoresOptions = {}): Res
     return { session: fileSession, keys: fileKeys, backend: 'file', fallbackDisclosure: FALLBACK_DISCLOSURE };
   }
 
-  const candidates = opts.backends ?? [new MacKeychainBackend(), new LinuxSecretToolBackend(), new WindowsDpapiBackend(dir)];
+  const candidates = opts.backends ?? [new MacKeychainBackend(dir), new LinuxSecretToolBackend(), new WindowsDpapiBackend(dir)];
 
   for (const backend of candidates) {
     if (backend.isAvailable()) {
