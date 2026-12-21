@@ -170,13 +170,6 @@ export interface SignInOptions {
    */
   maxAge?: number | null;
   /**
-   * Redirect mode: the OAuth scopes to request; an array is sent space-separated. Default
-   * `'openid profile email'`. Add `org` for the organization claims (`useOrganization`,
-   * `useOrganizationList`) and for `switchOrganization` after a redirect sign-in.
-   * Keep `openid`: the sign-in sends a nonce, which needs it.
-   */
-  scope?: string | string[];
-  /**
  * Tenant-supplied metadata attached to the anonymous user row.
  * Only considered when mode === 'anonymous'. ≤1 KB, no PII keys.
  */

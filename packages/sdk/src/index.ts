@@ -119,40 +119,6 @@ export type {
 } from './link.js';
 export { LinkClient } from './link.js';
 export type {
-  CreateOrganizationInput,
-  CreateOrgRoleInput,
-  InviteOrgMemberInput,
-  ListOrganizationsParams,
-  Organization,
-  OrganizationsClientContext,
-  OrgAuthPolicy,
-  OrgDomain,
-  OrgEnrollmentMode,
-  OrgInvitation,
-  OrgInvitationLookup,
-  OrgJoinRequest,
-  OrgJoinResult,
-  OrgManagementRole,
-  OrgMember,
-  OrgMemberListItem,
-  OrgMemberMetadata,
-  OrgPage,
-  OrgPageParams,
-  OrgPagination,
-  OrgPendingInvitation,
-  OrgRole,
-  OrgSsoConnection,
-  OrgSwitchResult,
-  RemoveOrgMemberAuth,
-  UpdateOrganizationInput,
-  UpdateOrgMemberMetadataInput,
-  UpdateOrgMemberRoleInput,
-  UpdateOrgPolicyInput,
-  UpdateOrgRoleInput,
-  UserOrganization,
-} from './organizations.js';
-export { OrganizationsClient, OrganizationsError } from './organizations.js';
-export type {
   AgentsCallOptions,
   AgentsClientContext,
   ListUserAgentsResponse,
@@ -169,7 +135,6 @@ export {
 } from './agents.js';
 export type {
   AuthzBatchEvaluationItem,
-  AuthzBatchEvaluationOptions,
   AuthzBatchEvaluationResult,
   AuthzClientContext,
   AuthzDiscoveryDocument,
@@ -179,13 +144,9 @@ export type {
   AuthzEvaluateBatchOptions,
   AuthzEvaluateOptions,
   AuthzEvaluationResult,
-  AuthzEvaluationsSemantic,
   AuthzSearchActionResult,
   AuthzSearchActionsOptions,
   AuthzSearchPage,
-  AuthzSearchPageResult,
-  AuthzSearchSubjectResult,
-  AuthzSearchSubjectsOptions,
 } from './authz.js';
 export {
   AuthzClient,

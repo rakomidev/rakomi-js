@@ -43,31 +43,6 @@ export interface RakomiConfig {
   clientId?: string;
   /** OAuth client secret (required for exchangeCode/refreshToken) */
   clientSecret?: string;
-  /**
-   * Time limit in milliseconds of each request `exchangeCode`, `refreshToken`,
-   * `refreshAgentToken` and `rotateRefreshKey` send to the token endpoint, unless the call sets its
-   * own `timeoutMs`. Default: 10 000 for the code exchange, 6 000 for a refresh.
-   */
-  timeoutMs?: number;
-  /** The `fetch` those token-endpoint requests use, unless the call sets its own. Default: the global `fetch`. */
-  fetch?: typeof globalThis.fetch;
-}
-
-/**
- * How a request to the token endpoint is sent. A request that gets no complete answer within
- * `timeoutMs` (connection, response and body) is aborted and reported as `oauth/network_error`;
- * a refresh that timed out is retried once at once, like any refresh whose answer was lost.
- */
-export interface TokenEndpointRequestOptions {
-  /**
-   * Time limit of one request in milliseconds. Default: 10 000 for the code exchange, 6 000 for a
-   * refresh (short enough for its one retry to reach the server while the lost answer is still kept).
-   */
-  timeoutMs?: number;
-  /** Cancels the request. A cancelled request is reported as `oauth/network_error` and never retried. */
-  signal?: AbortSignal;
-  /** The `fetch` to send it with (a proxy agent, instrumentation, tests). Default: the global `fetch`. */
-  fetch?: typeof globalThis.fetch;
 }
 
 /**
@@ -928,7 +903,7 @@ export interface RotationTokenResponse extends OAuthTokenResponse {
 }
 
 /** Options for exchanging an authorization code for tokens. */
-export interface OAuthExchangeOptions extends TokenEndpointRequestOptions {
+export interface OAuthExchangeOptions {
   code: string;
   codeVerifier: string;
   redirectUri: string;
@@ -1000,7 +975,7 @@ export interface IdTokenPayload {
 }
 
 /** Options for refreshing an OAuth token. */
-export interface OAuthRefreshOptions extends TokenEndpointRequestOptions {
+export interface OAuthRefreshOptions {
   refreshToken: string;
   clientId?: string;
   /** Required for confidential clients. Omit for public clients (PKCE is sole proof). */
@@ -1029,7 +1004,7 @@ export interface OAuthRefreshOptions extends TokenEndpointRequestOptions {
 }
 
 /** Options for renewing a background-agent grant with {@link RakomiClient.refreshAgentToken}. */
-export interface AgentTokenRefreshOptions extends TokenEndpointRequestOptions {
+export interface AgentTokenRefreshOptions {
   /**
    * The grant's current refresh token. It is single-use: the response carries its successor, and
    * the caller MUST store that one before doing anything else.
@@ -1079,7 +1054,7 @@ export interface AgentTokenRefreshResult {
  * `dpop` is REQUIRED and MUST be a server-confirmed bound session: you
  * cannot re-key a session whose current key the server has not bound.
  */
-export interface OAuthRotateOptions extends TokenEndpointRequestOptions {
+export interface OAuthRotateOptions {
   refreshToken: string;
   clientId?: string;
   /** Required for confidential clients. Omit for public clients (PKCE is sole proof). */

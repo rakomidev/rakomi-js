@@ -5,15 +5,14 @@
  * typed result; never throws.
  */
 
-import { boundRequest, DEFAULT_REFRESH_REQUEST_TIMEOUT_MS, type RequestBound, type RequestBoundOptions } from '../internal/request-bound.js';
 import { parseRetryAfterMs } from '../passkeys/errors.js';
 import type { HttpClient } from '../types/adapters.js';
 import type { OAuthTokenResponse } from '../types/auth.js';
 import type { AuthError } from '../types/auth-error.js';
-import { parseTokenEndpointError, unreadableRefreshResponseError } from './errors.js';
+import { networkError, parseTokenEndpointError, unreadableRefreshResponseError } from './errors.js';
 import { browserOfflineBeforeSend, isRequestNeverSent } from './refresh-retry.js';
 
-export interface ExchangeAuthCodeInput extends RequestBoundOptions {
+export interface ExchangeAuthCodeInput {
   http: HttpClient;
   tokenEndpoint: string;
   code: string;
@@ -60,15 +59,6 @@ export type TokenExchangeResult =
     };
 
 export async function exchangeAuthCode(input: ExchangeAuthCodeInput): Promise<TokenExchangeResult> {
-  const bound = boundRequest(input);
-  try {
-    return await exchangeAuthCodeBounded(input, bound);
-  } finally {
-    bound.dispose();
-  }
-}
-
-async function exchangeAuthCodeBounded(input: ExchangeAuthCodeInput, bound: RequestBound): Promise<TokenExchangeResult> {
   const body = new URLSearchParams({
     grant_type: 'authorization_code',
     code: input.code,
@@ -76,21 +66,17 @@ async function exchangeAuthCodeBounded(input: ExchangeAuthCodeInput, bound: Requ
     redirect_uri: input.redirectUri,
     client_id: input.clientId,
   });
-  if (bound.cancelledByCaller()) return { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message: 'request cancelled' } };
   let response: Response;
   try {
-    response = await bound.guard(
-      input.http.fetch(input.tokenEndpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Accept: 'application/json',
-          ...(input.dpopProof ? { DPoP: input.dpopProof } : {}),
-        },
-        body,
-        signal: bound.signal,
-      }),
-    );
+    response = await input.http.fetch(input.tokenEndpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+        ...(input.dpopProof ? { DPoP: input.dpopProof } : {}),
+      },
+      body,
+    });
   } catch (err) {
     return { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message: err instanceof Error ? err.message : 'fetch failed' } };
   }
@@ -98,21 +84,19 @@ async function exchangeAuthCodeBounded(input: ExchangeAuthCodeInput, bound: Requ
   if (!response.ok) {
     let body: { error?: string; error_description?: string; request_id?: string } = {};
     try {
-      body = (await bound.guard(response.json())) as { error?: string; error_description?: string; request_id?: string };
-    } catch (err) {
-      if (bound.signal.aborted) return { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message: err instanceof Error ? err.message : 'fetch failed' } };
+      body = (await response.json()) as { error?: string; error_description?: string; request_id?: string };
+    } catch {
     }
     return { ok: false, error: parseTokenEndpointError(response.status, body, 'exchange') };
   }
 
   try {
-    const tokens = (await bound.guard(response.json())) as OAuthTokenResponse | null;
+    const tokens = (await response.json()) as OAuthTokenResponse | null;
     if (typeof tokens?.access_token !== 'string' || typeof tokens.expires_in !== 'number') {
       return { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message: 'malformed token response' }, ...unusableAnswer(tokens) };
     }
     return { ok: true, tokens };
-  } catch (err) {
-    if (bound.signal.aborted) return { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message: err instanceof Error ? err.message : 'fetch failed' } };
+  } catch {
     return { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message: 'token response not JSON' } };
   }
 }
@@ -147,21 +131,6 @@ export function refreshErrorCodeOf(body: unknown): string | undefined {
 }
 
 /**
- * The transport failure of a refresh request: `status` is the answer already received (a 4xx or 5xx whose body
- * could not be read), `cancelled` marks the caller's own cancellation.
- */
-function refreshNetworkFailure(message: string, bound: RequestBound, requestNotSent = false, status?: number): AuthError {
-  return {
-    code: 'REFRESH_FAILED',
-    reason: 'network',
-    message,
-    ...(requestNotSent && { requestNotSent: true }),
-    ...(status !== undefined && { status }),
-    ...(bound.cancelledByCaller() && { cancelled: true }),
-  };
-}
-
-/**
  * Refresh-token grant. Used by both web and RN runtimes. A session issued to an OAuth client
  * refreshes at the token endpoint (RFC 6749 §6, `client_id` in the form body); a first-party session
  * (`firstPartyApiKey` set) at `POST /v1/auth/refresh` (JSON `{ refresh_token }`, the publishable key
@@ -174,7 +143,7 @@ function refreshNetworkFailure(message: string, bound: RequestBound, requestNotS
  * token, so it is never sent again. A 5xx, 429, 408 or a transport failure is
  * `REFRESH_FAILED` + `'network'` (with `retryAfterMs` from `Retry-After`) and the session is kept.
  */
-export async function refreshAccessToken(input: RequestBoundOptions & {
+export async function refreshAccessToken(input: {
   http: HttpClient;
   tokenEndpoint: string;
   refreshToken: string;
@@ -197,18 +166,6 @@ export async function refreshAccessToken(input: RequestBoundOptions & {
  */
   dpopProof?: string;
 }): Promise<TokenExchangeResult> {
-  const bound = boundRequest(input, DEFAULT_REFRESH_REQUEST_TIMEOUT_MS, DEFAULT_REFRESH_REQUEST_TIMEOUT_MS);
-  try {
-    return await refreshAccessTokenBounded(input, bound);
-  } finally {
-    bound.dispose();
-  }
-}
-
-async function refreshAccessTokenBounded(
-  input: Parameters<typeof refreshAccessToken>[0],
-  bound: RequestBound,
-): Promise<TokenExchangeResult> {
   const firstParty = input.firstPartyApiKey !== undefined;
   const body = firstParty
     ? JSON.stringify({ refresh_token: input.refreshToken })
@@ -218,44 +175,31 @@ async function refreshAccessTokenBounded(
         client_id: input.clientId,
       });
   const offlineBeforeSend = input.offline ?? browserOfflineBeforeSend();
-  if (bound.cancelledByCaller()) {
-    return { ok: false, error: refreshNetworkFailure('request cancelled', bound, true) };
-  }
   let response: Response;
   try {
-    response = await bound.guard(
-      input.http.fetch(input.tokenEndpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': firstParty ? 'application/json' : 'application/x-www-form-urlencoded',
-          Accept: 'application/json',
-          ...(firstParty ? { 'X-API-Key': input.firstPartyApiKey as string } : {}),
-          ...(input.dpopProof ? { DPoP: input.dpopProof } : {}),
-        },
-        body,
-        signal: bound.signal,
-      }),
-    );
+    response = await input.http.fetch(input.tokenEndpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': firstParty ? 'application/json' : 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+        ...(firstParty ? { 'X-API-Key': input.firstPartyApiKey as string } : {}),
+        ...(input.dpopProof ? { DPoP: input.dpopProof } : {}),
+      },
+      body,
+    });
   } catch (err) {
     return {
       ok: false,
-      error: refreshNetworkFailure(
-        err instanceof Error ? err.message : 'fetch failed',
-        bound,
-        isRequestNeverSent(err, offlineBeforeSend),
-      ),
+      error: networkError(err instanceof Error ? err.message : 'fetch failed', isRequestNeverSent(err, offlineBeforeSend)),
     };
   }
   if (!response.ok) {
     let parsed: { error?: string; error_description?: string; request_id?: string } = {};
     try {
-      const raw = (await bound.guard(response.json())) as Record<string, unknown> | null;
+      const raw = (await response.json()) as Record<string, unknown> | null;
       const code = refreshErrorCodeOf(raw);
       parsed = { ...(raw as typeof parsed), ...(code !== undefined ? { error: code } : {}) };
-    } catch (err) {
-      if (bound.signal.aborted) {
-        return { ok: false, error: refreshNetworkFailure(err instanceof Error ? err.message : 'fetch failed', bound, false, response.status) };
-      }
+    } catch {
     }
     const wwwAuth = response.headers.get('WWW-Authenticate') ?? '';
     const wwwError = /\berror="([^"]+)"/.exec(wwwAuth)?.[1];
@@ -277,7 +221,7 @@ async function refreshAccessTokenBounded(
     return { ok: false, error: parseTokenEndpointError(response.status, parsed, 'refresh', retryAfterMs) };
   }
   try {
-    const tokens = (await bound.guard(response.json())) as OAuthTokenResponse | null;
+    const tokens = (await response.json()) as OAuthTokenResponse | null;
     if (typeof tokens?.access_token !== 'string' || typeof tokens.expires_in !== 'number') {
       return {
         ok: false,
@@ -286,10 +230,7 @@ async function refreshAccessTokenBounded(
       };
     }
     return { ok: true, tokens };
-  } catch (err) {
-    if (bound.signal.aborted) {
-      return { ok: false, error: refreshNetworkFailure(err instanceof Error ? err.message : 'fetch failed', bound) };
-    }
+  } catch {
     return { ok: false, error: unreadableRefreshResponseError(response.status, 'token response not JSON') };
   }
 }

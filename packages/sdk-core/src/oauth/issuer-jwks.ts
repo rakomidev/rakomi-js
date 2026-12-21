@@ -42,11 +42,9 @@ function isHttpsOrLocalhost(url: URL): boolean {
  *
  * The document's own `issuer` must be identical to the expected issuer (a trailing slash names
  * another issuer); otherwise nothing in it is used (RFC 8414 §3.3). `jwks_uri` must be an
- * absolute https URL (plain http only on localhost). `documentUrl` is where the document was
- * read from: `jwks_uri` must be on that URL's origin: the keys a token is checked against come
- * from the server that vouched for the issuer, never from a host the document merely names.
+ * absolute https URL (plain http only on localhost).
  */
-export function extractJwksUri(document: unknown, issuer: string, documentUrl: string): string {
+export function extractJwksUri(document: unknown, issuer: string): string {
   const doc = (document ?? {}) as { issuer?: unknown; jwks_uri?: unknown };
   if (typeof doc.issuer !== 'string' || doc.issuer !== issuer) {
     throw new IssuerMismatchError(
@@ -59,9 +57,6 @@ export function extractJwksUri(document: unknown, issuer: string, documentUrl: s
   const parsed = new URL(doc.jwks_uri);
   if (!isHttpsOrLocalhost(parsed)) {
     throw new Error(`jwks_uri for "${issuer}" must use https`);
-  }
-  if (parsed.origin !== new URL(documentUrl).origin) {
-    throw new Error(`jwks_uri for "${issuer}" must be on the origin of its discovery document`);
   }
   return doc.jwks_uri;
 }
@@ -112,7 +107,7 @@ export function createIssuerJwksUriResolver(options: IssuerJwksUriResolverOption
         continue;
       }
       if (document === null) continue;
-      const jwksUri = extractJwksUri(document, issuer, url);
+      const jwksUri = extractJwksUri(document, issuer);
       cached.set(cacheKey(issuer, discoveryOrigin), { jwksUri, fetchedAt: now() });
       return jwksUri;
     }
