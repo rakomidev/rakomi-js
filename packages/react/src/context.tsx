@@ -785,6 +785,7 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
         codeChallenge,
         authorizationEndpoint: resolvedEndpoint.url,
         nonce,
+        ...(options?.scope !== undefined ? { scope: options.scope } : {}),
         ...authentication,
       });
 

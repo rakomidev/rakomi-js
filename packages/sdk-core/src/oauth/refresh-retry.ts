@@ -171,7 +171,8 @@ export interface RefreshRetryOnceOutcome<R> {
  *
  * `send` performs one complete refresh attempt (including a DPoP proof with a fresh `jti` from the
  * same key, and any nonce retry). `retryOnceTrigger` returns the {@link RefreshRetryOnceTrigger} when a
- * result is a retry-once failure, else `undefined`. The retry is sent only while the first failure
+ * result is a retry-once failure, else `undefined`. A result `cancelled` marks as the caller's own
+ * cancellation is not retried but, once sent, still leaves the outcome unknown. The retry is sent only while the first failure
  * arrived within {@link REFRESH_RETRY_ONCE_DEADLINE_MS}. `isSettled` says whether a result is final: a success or a
  * definitive rejection (for example `invalid_grant`). Anything else after the retry — another 5xx, a
  * 503, a 429, a transport failure — leaves the outcome unknown.
@@ -180,6 +181,13 @@ export async function refreshWithOneImmediateRetry<R>(input: {
   send: () => Promise<R>;
   retryOnceTrigger: (result: R) => RefreshRetryOnceTrigger | undefined;
   isSettled: (result: R) => boolean;
+  /**
+   * `true` when the caller cancelled the request. A cancellation after the send leaves the outcome
+   * unknown (the server may have rotated the token) but is never answered with a second request.
+   * Required, so no caller can leave it out and turn its own cancellation into a second request
+   * (use {@link isCancelledRefreshResult} for an `AuthError` result).
+   */
+  cancelled: (result: R) => boolean;
   now?: () => number;
 }): Promise<RefreshRetryOnceOutcome<R>> {
   const now = input.now ?? Date.now;
@@ -187,6 +195,7 @@ export async function refreshWithOneImmediateRetry<R>(input: {
   const first = await input.send();
   const trigger = input.retryOnceTrigger(first);
   if (trigger === undefined) return { result: first, retried: false };
+  if (input.cancelled(first)) return { result: first, uncertainAfter: trigger, retried: false };
   if (now() - startedAt > REFRESH_RETRY_ONCE_DEADLINE_MS) {
     return { result: first, uncertainAfter: trigger, retried: false };
   }
@@ -207,6 +216,12 @@ export function refreshRetryOnceTriggerOf(result: { ok: boolean; error?: AuthErr
   if (error.requestNotSent === true) return undefined;
   if (error.status === undefined) return 'network';
   return isRefreshRetryOnceStatus(error.status) ? error.status : undefined;
+}
+
+/** `true` for a refresh failure the caller's own `signal` caused (the `cancelled` hook of `refreshWithOneImmediateRetry`). */
+export function isCancelledRefreshResult(result: { ok: boolean; error?: AuthError }): boolean {
+  const error = result.ok ? undefined : result.error;
+  return error?.code === 'REFRESH_FAILED' && error.cancelled === true;
 }
 
 /** A refresh result that needs no retry: a success, or a rejection that ends the session. */

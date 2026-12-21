@@ -252,9 +252,16 @@ export const AUTH_INVALID_REFRESH_TOKEN = (detail?: string) =>
  * this refresh token again, now or later — if the server did rotate it, a later use is a reuse,
  * and a reuse revokes every session of the user.
  */
-export const AUTH_REFRESH_OUTCOME_UNKNOWN = (trigger: number | 'network'): SdkError => {
+export const AUTH_REFRESH_OUTCOME_UNKNOWN = (trigger: number | 'network' | 'cancelled'): SdkError => {
   const suggestion =
     'The session may already have been rotated. Do not send this refresh token again — start a full re-authentication (login) flow.';
+  if (trigger === 'cancelled') {
+    return createError(
+      'auth/refresh_outcome_unknown',
+      'The request was cancelled after it was sent: the token endpoint may already have rotated the refresh token',
+      suggestion,
+    );
+  }
   if (trigger === 'network') {
     return createError(
       'auth/refresh_outcome_unknown',
@@ -592,14 +599,31 @@ export function isTransientHttpStatus(status: number): boolean {
   return status >= 500 || status === 429 || status === 408;
 }
 
-/** Parse `Retry-After` (RFC 9110 §10.2.3: delta-seconds or an HTTP-date) into whole seconds. */
+/** The longest wait a `Retry-After` header can ask for, in seconds (one day); a larger value is read as this. */
+export const MAX_RETRY_AFTER_SECONDS = 86_400;
+
+const MONTH = '(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)';
+const TIME = '\\d{2}:\\d{2}:\\d{2}';
+/** RFC 9110 §5.6.7: the preferred IMF-fixdate and the two obsolete forms a recipient must still accept. */
+const IMF_FIXDATE = new RegExp(`^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \\d{2} ${MONTH} \\d{4} ${TIME} GMT$`);
+const RFC850_DATE = new RegExp(`^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \\d{2}-${MONTH}-\\d{2} ${TIME} GMT$`);
+const ASCTIME_DATE = new RegExp(`^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) ${MONTH} (?: \\d|\\d{2}) ${TIME} \\d{4}$`);
+
+/**
+ * Parse `Retry-After` (RFC 9110 §10.2.3) into whole seconds: delay-seconds (digits only) or an HTTP-date in
+ * any of its three forms (IMF-fixdate, RFC 850, asctime — read as GMT). A past date is `0`; a value above
+ * {@link MAX_RETRY_AFTER_SECONDS} is capped to it; anything else (`-5`, `1.5`, free text) is `undefined`.
+ */
 export function parseRetryAfterSeconds(header: string | null, now: number = Date.now()): number | undefined {
   if (header === null) return undefined;
   const value = header.trim();
-  if (/^\d+$/.test(value)) return Number(value);
-  const at = Date.parse(value);
+  if (/^\d+$/.test(value)) return Math.min(Number(value), MAX_RETRY_AFTER_SECONDS);
+  let at: number;
+  if (IMF_FIXDATE.test(value) || RFC850_DATE.test(value)) at = Date.parse(value);
+  else if (ASCTIME_DATE.test(value)) at = Date.parse(`${value} GMT`);
+  else return undefined;
   if (Number.isNaN(at)) return undefined;
-  return Math.max(0, Math.ceil((at - now) / 1000));
+  return Math.min(Math.max(0, Math.ceil((at - now) / 1000)), MAX_RETRY_AFTER_SECONDS);
 }
 
 export const OAUTH_NETWORK_ERROR = (detail?: string) =>

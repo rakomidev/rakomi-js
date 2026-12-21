@@ -28,6 +28,7 @@ import {
 } from './errors.js';
 import { FlagsClient } from './flags.js';
 import { discoveryOriginFor } from './internal/issuer.js';
+import { isValidRequestTimeoutMs } from './internal/request-timeout.js';
 import { JwksCache } from './jwks-cache.js';
 import { LinkClient } from './link.js';
 import type { MiddlewareRequest, MiddlewareResponse, NextFunction } from './middleware.js';
@@ -41,6 +42,7 @@ import {
   refreshAgentToken as refreshAgentTokenImpl,
   refreshToken as refreshTokenImpl,
 } from './oauth.js';
+import { OrganizationsClient } from './organizations.js';
 import {
   exchangeTokenOrThrow as exchangeTokenOrThrowImpl,
   exchangeTokenViaApi as exchangeTokenViaApiImpl,
@@ -58,6 +60,7 @@ import type {
   PkceChallenge,
   RakomiConfig,
   SdkEnvironment,
+  TokenEndpointRequestOptions,
   TokenPayload,
   VerifyResult,
   VerifyTokenOptions,
@@ -97,17 +100,21 @@ export class RakomiClient {
   private readonly webhookTolerance: number;
   private readonly clientId?: string;
   private readonly clientSecret?: string;
+  /** Defaults of the token-endpoint requests (`timeoutMs`, `fetch`); a call's own value wins. */
+  private readonly tokenRequestDefaults: TokenEndpointRequestOptions;
   private jwksCache: JwksCache | null = null;
   readonly flags: FlagsClient;
   /** Verifiable Credentials issuance (tenant server-to-server). */
   readonly credentials: CredentialsClient;
   /** c: user-scoped account-linking resource. Requires end-user JWT per call. */
   readonly link: LinkClient;
+  /** Organizations: create, read and manage organizations, members, invitations, policy, domains and roles. Member-acting calls take the end user's access token per call. */
+  readonly organizations: OrganizationsClient;
   /** end-user agent management (`users.me.agents.list/.revoke`). Requires end-user JWT per call. */
   readonly users: { readonly me: { readonly agents: AgentsClient } };
   /**
    * Experimental AuthZEN Authorization API 1.0 subset PDP-client (`authz.evaluate/.evaluateBatch/
-   * .searchActions/.discover`). Requires an end-user or M2M/agent JWT per call — NOT the SDK's own API
+   * .searchSubjects/.searchActions/.discover`). Requires an end-user or M2M/agent JWT per call — NOT the SDK's own API
    * key. See {@link AuthzClient}'s module doc comment and docs.rakomi.dev/guides/authzen-pdp before use.
    */
   readonly authz: AuthzClient;
@@ -187,12 +194,18 @@ export class RakomiClient {
 
     this.clientId = config.clientId;
     this.clientSecret = config.clientSecret;
+    this.tokenRequestDefaults = {
+      ...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
+      ...(config.fetch !== undefined ? { fetch: config.fetch } : {}),
+    };
 
     this.flags = new FlagsClient(this.baseUrl, this.apiKey);
 
     this.credentials = new CredentialsClient(this.baseUrl, this.apiKey);
 
     this.link = new LinkClient({ baseUrl: this.baseUrl });
+
+    this.organizations = new OrganizationsClient({ baseUrl: this.baseUrl, apiKey: this.apiKey });
 
     this.users = { me: { agents: new AgentsClient({ baseUrl: this.baseUrl }) } };
 
@@ -281,12 +294,23 @@ export class RakomiClient {
     return resolveAuthorizationEndpointImpl(this.issuer ?? '', { baseUrl: this.baseUrl });
   }
 
+  /** `timeoutMs` and `fetch` of a call: its own when set (not undefined), otherwise the client's default. */
+  private tokenRequestFor(options: TokenEndpointRequestOptions): TokenEndpointRequestOptions {
+    const timeoutMs = isValidRequestTimeoutMs(options.timeoutMs) ? options.timeoutMs : this.tokenRequestDefaults.timeoutMs;
+    const fetchImpl = options.fetch ?? this.tokenRequestDefaults.fetch;
+    return {
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(fetchImpl !== undefined ? { fetch: fetchImpl } : {}),
+    };
+  }
+
   async exchangeCode(
     options: Omit<OAuthExchangeOptions, 'clientId' | 'clientSecret'> & { clientId?: string; clientSecret?: string },
   ): Promise<VerifyResult<OAuthTokenResponse>> {
     const issuer = options.issuer ?? this.issuer;
     return exchangeCodeImpl({
       ...options,
+      ...this.tokenRequestFor(options),
       clientId: options.clientId ?? this.clientId,
       clientSecret: options.clientSecret ?? this.clientSecret,
       baseUrl: options.baseUrl ?? this.baseUrl,
@@ -300,6 +324,7 @@ export class RakomiClient {
     const issuer = options.issuer ?? this.issuer;
     return refreshTokenImpl({
       ...options,
+      ...this.tokenRequestFor(options),
       clientId: options.clientId ?? this.clientId,
       clientSecret: options.clientSecret ?? this.clientSecret,
       baseUrl: options.baseUrl ?? this.baseUrl,
@@ -317,6 +342,7 @@ export class RakomiClient {
     const issuer = options.issuer ?? this.issuer;
     return refreshAgentTokenImpl({
       ...options,
+      ...this.tokenRequestFor(options),
       clientId: options.clientId ?? this.clientId,
       clientSecret: options.clientSecret ?? this.clientSecret,
       baseUrl: options.baseUrl ?? this.baseUrl,
