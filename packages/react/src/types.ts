@@ -158,10 +158,9 @@ export interface SignInOptions {
   prompt?: string | null;
   /**
    * Redirect mode: `max_age` in seconds — the longest time since the user last authenticated.
-   * Rakomi treats `0` like `prompt: 'login'`: a sign-in from the last 5 minutes is accepted,
-   * an older one is asked again. Must be a non-negative integer (at most 2^53 - 1); any other value
+   * Rakomi treats `0` like `prompt: 'login'`: the user must sign in during this request; a recent session no longer counts. Must be a non-negative integer (at most 2^53 - 1); any other value
    * throws `InvalidAuthorizationParameterError` before anything is stored or the browser navigates.
-   * The returned ID token must then carry an `auth_time` within `maxAge` (5 minutes for `0`) plus
+   * The returned ID token must then carry an `auth_time` within `maxAge` (`0` means a sign-in made after the app started the authorization request; the age is counted from that start, not from the code exchange) plus
    * one minute, and not more than one minute in the future; otherwise the sign-in fails with
    * `SIGN_IN_FAILED` (`id_token_auth_time_missing`, `id_token_auth_time_too_old`,
    * `id_token_auth_time_future`, or `id_token_missing` when no ID token came back). It applies only

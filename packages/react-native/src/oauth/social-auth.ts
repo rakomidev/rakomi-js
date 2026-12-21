@@ -89,10 +89,10 @@ export interface StartSocialSignInInput {
   prompt?: string | null;
   /**
    * `max_age` in seconds since the user last authenticated. Rakomi treats `0` like
-   * `prompt: 'login'`: a sign-in from the last 5 minutes is accepted, an older one is asked again.
+   * `prompt: 'login'`: the user must sign in during this request; a recent session no longer counts.
    * Must be a non-negative integer, otherwise the sign-in fails with `INVALID_CONFIG` before the
    * browser opens, and so does a `scope` without `openid` (the ID token carries `auth_time`). The ID
-   * token of the code exchange must then carry an `auth_time` within `maxAge` (5 minutes for `0`)
+   * token of the code exchange must then carry an `auth_time` within `maxAge` (`0` means a sign-in made after the app started the authorization request; the age is counted from that start, not from the code exchange)
    * plus one minute, and not more than one minute in the future; otherwise the outcome is
    * `SIGN_IN_FAILED` (`id_token_auth_time_missing`, `id_token_auth_time_too_old`,
    * `id_token_auth_time_future`, `id_token_missing`, or `id_token_verify_failed` when its `iss`,
@@ -207,6 +207,7 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
     }
   }
 
+  const requestStartedAtSeconds = Math.floor(Date.now() / 1000);
   const pkce = await generatePkce(adapter.crypto);
   const nonce = scopeHasOpenid(input.scope) ? await generateNonce(adapter.crypto) : undefined;
 
@@ -329,7 +330,13 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
             ? 'nonce_mismatch'
             : input.maxAge == null
               ? undefined
-              : authTimeMaxAgeFailure(payload['auth_time'], input.maxAge, Math.floor(Date.now() / 1000), AUTH_TIME_CLOCK_TOLERANCE_SECONDS);
+              : authTimeMaxAgeFailure(
+                payload['auth_time'],
+                input.maxAge,
+                requestStartedAtSeconds,
+                Math.floor(Date.now() / 1000),
+                AUTH_TIME_CLOCK_TOLERANCE_SECONDS,
+              );
     if (failure !== undefined) {
       const error: AuthError = { code: 'SIGN_IN_FAILED', message: `id_token_${failure}` };
       if (input.dpopSession && issuance) input.dpopSession.rollbackIssuance(issuance);

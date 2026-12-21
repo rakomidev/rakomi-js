@@ -298,7 +298,7 @@ async function runLoopbackLogin(
       ...(scope.split(/\s+/).includes('openid') ? { nonce: pkce.nonce } : {}),
       ...(server.revocationEndpoint !== undefined ? { revocationEndpoint: server.revocationEndpoint } : {}),
       clientAssertion: installKey?.confirmedBound
-        ? signClientAssertion(installKey, { clientId: cid, audience: server.tokenEndpoint })
+        ? signClientAssertion(installKey, { clientId: cid, audience: server.issuer })
         : undefined,
       dpopKey: installKey,
     });

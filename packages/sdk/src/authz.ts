@@ -102,6 +102,13 @@ export interface AuthzSearchSubjectResult {
   results: Array<{ type: string; id: string }>;
 }
 
+/** One page of a Resource Search: the instances of the searched type, `{ type, id }` (an organization, role, webhook or
+ * API key id, or an OAuth client's client_id). */
+export interface AuthzSearchResourceResult {
+  page?: AuthzSearchPageResult;
+  results: Array<{ type: string; id: string }>;
+}
+
 /**
  * PDP discovery metadata (RFC 8615 `/.well-known/authzen-configuration`). `[key: string]: unknown`
  * covers the base spec's own passthrough extension point (e.g. Rakomi's `rakomi_coaz_mcp_binding`
@@ -112,6 +119,7 @@ export interface AuthzDiscoveryDocument {
   access_evaluation_endpoint: string;
   access_evaluations_endpoint?: string;
   search_subject_endpoint?: string;
+  search_resource_endpoint?: string;
   search_action_endpoint?: string;
   [key: string]: unknown;
 }
@@ -156,6 +164,15 @@ export interface AuthzSearchActionsOptions extends AuthzCallOptions {
 }
 
 /** Subject Search names the subject type only (AuthZEN 1.0 §8.4.1: an id, if sent, is ignored). */
+/** Resource Search names the resource type only (AuthZEN 1.0 §8.5.1: an id, if sent, is ignored). */
+export interface AuthzSearchResourcesOptions extends AuthzCallOptions {
+  subject: AuthzenSubject;
+  action: AuthzenAction;
+  resource: { type: string; properties?: Record<string, unknown> };
+  context?: Record<string, unknown>;
+  page?: AuthzSearchPage;
+}
+
 export interface AuthzSearchSubjectsOptions extends AuthzCallOptions {
   subject: { type: string; properties?: Record<string, unknown> };
   action: AuthzenAction;
@@ -480,6 +497,42 @@ export class AuthzClient {
 
     if (res.status === 200) {
       const parsed = await safeJson<AuthzSearchSubjectResult>(res);
+      if (!parsed || !Array.isArray(parsed.results)) {
+        return { ok: false, error: networkError('Malformed response body — expected { results: [...] }') };
+      }
+      return { ok: true, data: parsed };
+    }
+
+    return { ok: false, error: await mapEvaluationError(res) };
+  }
+
+  /** POST /access/v1/search/resource — the instances of `resource.type` in the token's environment that `subject` may
+   * perform `action` on. Rakomi lists the resources it holds itself (`organizations`, `clients`, `roles`, `webhooks`,
+   * `api_keys`) and decides on the type: a subject allowed the action on the type gets every instance of it, otherwise
+   * none; any other type returns no results. Every result decides true on {@link AuthzClient.evaluate}. The access token
+   * must carry `authz:search_resources` (`authz:evaluate` does not cover it). Results are paged: a page may hold fewer
+   * than `page.limit` results and still carry a non-empty `page.next_token`; keep sending it back as `page.token` with
+   * an otherwise identical request until it is `""`. */
+  async searchResources(options: AuthzSearchResourcesOptions): Promise<VerifyResult<AuthzSearchResourceResult>> {
+    const { accessToken, ...body } = options;
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.baseUrl}/access/v1/search/resource`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+    } catch (err) {
+      return { ok: false, error: networkError(err instanceof Error ? err.message : 'Network error') };
+    }
+
+    if (res.status === 200) {
+      const parsed = await safeJson<AuthzSearchResourceResult>(res);
       if (!parsed || !Array.isArray(parsed.results)) {
         return { ok: false, error: networkError('Malformed response body — expected { results: [...] }') };
       }

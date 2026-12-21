@@ -1,3 +1,8 @@
+## 0.8.0 — 2026-12-21
+
+- Breaking: the DPoP `htu` keeps the path as written, as RFC 9449 §4.3 asks (RFC 3986 §6.2.2 and §6.2.3 normalisation only). A trailing `/` is no longer dropped and repeated `/` are no longer collapsed, so `/a` and `/a/` are different targets, as are `//a` and `/a`; an empty path is `/`. Proofs the SDK signs, and the `htu` that `verifyToken()` compares with the `dpop.url` you pass, follow this rule. A proof for `/a` is refused for a request to `/a/`; sign the exact URL you call.
+- `rakomi login` signs its install-key client assertion with the authorization server's issuer as the audience, as draft-ietf-oauth-rfc7523bis §4 requires; it used the token-endpoint URL, which Rakomi now refuses.
+
 ## 0.7.2 — 2026-12-16
 
 - The previous version of this package was tagged but never published to npm (`@rakomi/sdk-core` 0.18.0, `@rakomi/node` 0.21.0, `@rakomi/react` 0.20.0, `@rakomi/react-native` 0.18.0, `rakomi` 0.7.1). This release is the first to publish the changes listed under that version.

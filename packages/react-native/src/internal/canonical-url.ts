@@ -15,14 +15,6 @@ export class CanonicalizeUrlError extends Error {
   }
 }
 
-function collapsePath(path: string): string {
-  const collapsed = path.replace(/\/{2,}/g, '/');
-  if (collapsed.length > 1 && collapsed.endsWith('/')) {
-    return collapsed.slice(0, -1);
-  }
-  return collapsed;
-}
-
 function lowercasePercentHex(s: string): string {
   return s.replace(/%([0-9A-Fa-f]{2})/g, (_m, h) => `%${h.toLowerCase()}`);
 }
@@ -47,7 +39,7 @@ export function canonicalizeUrl(input: string, options: CanonicalizeUrlOptions =
   url.search = '';
   url.hash = '';
 
-  const normalizedPath = collapsePath(lowercasePercentHex(url.pathname));
+  const normalizedPath = lowercasePercentHex(url.pathname);
 
   const host = url.host;
   return `${url.protocol}//${host}${normalizedPath}`;

@@ -31,7 +31,8 @@ function base64url(buf: Buffer): string {
  * importing that implementation is not an option — same discipline as `env.ts`'s
  * `isCimdClientId`). Implements exactly the rules this CLI's own request URLs can exercise:
  * lowercase scheme+host, strip an EXPLICIT default port, lowercase percent-encoded hex, strip
- * query/fragment, collapse repeated slashes, strip a non-root trailing slash. The two
+ * query/fragment. A trailing `/` is NOT folded and repeated `/` are NOT collapsed (RFC 9449 §4.3:
+ * RFC 3986 §6.2.2/§6.2.3 normalization only, so `/a` and `/a/` are different targets). The two
  * implementations MUST agree for a URL of this shape. `dpop.test.ts` unit-tests each rule against
  * the documented canonicalization (default port present/absent, trailing slash, uppercase host);
  * there is NO automated cross-check against the shared helper — a drift between the two fails
@@ -43,9 +44,7 @@ export function canonicalizeHtu(input: string): string {
   const isDefaultPort = (protocol === 'https:' && url.port === '443') || (protocol === 'http:' && url.port === '80');
   const host = (isDefaultPort ? url.hostname : url.host).toLowerCase();
   const lowerHexPath = url.pathname.replace(/%([0-9A-Fa-f]{2})/g, (_m, h: string) => `%${h.toLowerCase()}`);
-  const collapsed = lowerHexPath.replace(/\/{2,}/g, '/');
-  const path = collapsed.length > 1 && collapsed.endsWith('/') ? collapsed.slice(0, -1) : collapsed;
-  return `${protocol}//${host}${path}`;
+  return `${protocol}//${host}${lowerHexPath}`;
 }
 
 export interface DpopProofClaims {
