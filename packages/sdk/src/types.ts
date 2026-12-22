@@ -125,25 +125,16 @@ export interface OrgMembership {
 }
 
 /**
- * Decoded JWT token payload with camelCase surface.
- * Maps from JWT snake_case claims: sub→userId, tenant_id→tenantId, sid→sessionId.
+ * Fields every verified access token has, user and M2M alike (camelCase surface of the JWT claims:
+ * tenant_id→tenantId, rkm_env→environment, scope→scopes).
  */
-export interface TokenPayload {
-  userId: string;
-  /** User email. Absent for M2M tokens (client_credentials flow has no user context) and for guest tokens (see `isAnonymous`) until the account is claimed. */
-  email?: string;
+export interface TokenPayloadBase {
   tenantId: string;
-  /** Session ID. Absent for M2M tokens (client_credentials flow creates no session). */
-  sessionId?: string;
   iss: string;
   aud: string;
   exp: number;
   iat: number;
   jti: string;
-  /** True when user authenticated with a second factor (TOTP or recovery code). Omitted if false. */
-  mfaVerified?: boolean;
-  /** ISO 8601 timestamp of the MFA verification. Preserved across token refreshes. */
-  mfaVerifiedAt?: string;
   /**
  * Authentication Method Reference (RFC 8176). e.g. ['pwd'], ['pwd', 'otp', 'mfa']
  * A claim of unexpected shape is treated as absent, never returned malformed.
@@ -175,9 +166,36 @@ export interface TokenPayload {
   permissions: string[];
   /** Environment slug from the rkm_env JWT claim ('live', 'test' or a named environment). Every verified token has one. */
   environment: string;
+  /** Granted scopes as array, from the `scope` claim. Use `auth.scopes?.includes('api:read')` for M2M permission checks. */
+  scopes?: string[];
+}
+
+/**
+ * A verified token of an end-user (`isM2M` absent): user-flow, agent (RFC 8693 token exchange) and
+ * guest tokens. `userId` is the `sub` claim, the human the token speaks for.
+ */
+export interface UserTokenPayload extends TokenPayloadBase {
+  /** Absent on user tokens; `true` only on {@link M2MTokenPayload}. */
+  isM2M?: false;
+  /** The `sub` claim: the end-user. On an agent token it is still the human, never the agent. */
+  userId: string;
+  /**
+   * The OAuth client the token was issued to: the `client_id` claim (RFC 9068 §2.2), or `azp` when
+   * `client_id` is absent. A token whose `client_id` and `azp` differ is refused
+   * (`token/client_id_conflict`).
+   */
+  clientId?: string;
+  /** User email. Absent for guest tokens (see `isAnonymous`) until the account is claimed. */
+  email?: string;
+  /** Session ID (the `sid` claim). */
+  sessionId?: string;
+  /** True when user authenticated with a second factor (TOTP or recovery code). Omitted if false. */
+  mfaVerified?: boolean;
+  /** ISO 8601 timestamp of the MFA verification. Preserved across token refreshes. */
+  mfaVerifiedAt?: string;
   /**
  * Custom public metadata from the public_metadata JWT claim.
- * Present only when non-empty and under 1 KB. Absent from M2M tokens.
+ * Present only when non-empty and under 1 KB.
  * WARNING: Do not use for authorization decisions — informational only.
  * A claim of unexpected shape is treated as absent, never returned malformed.
  */
@@ -196,19 +214,12 @@ export interface TokenPayload {
    * is mapped, any other claim value is ignored.
    */
   isAnonymous?: true;
-  /**
- * Session lifecycle metadata. Optional for forward-compatibility with M2M tokens
- * (client_credentials flow has no session concept). Always present for user tokens.
- */
+  /** Session lifecycle metadata. Present on every token `verifyToken()` returns for a user. */
   session?: SessionMetadata;
-  /**
- * Token metadata. Optional for forward-compatibility with M2M tokens.
- * Always present for user tokens after successful verifyToken.
- */
+  /** Token metadata. Present on every token `verifyToken()` returns for a user. */
   token?: TokenMetadata;
   /**
  * BaaS subscription claim. Present only for end-users with an active BaaS subscription.
- * Absent from M2M tokens and from user tokens when no active subscription exists.
  * A claim missing any required field, or of unexpected shape, is treated as absent in its
  * entirety, never returned malformed or partially populated.
  */
@@ -223,30 +234,23 @@ export interface TokenPayload {
  * active organization. ABSENT in every other case — the `org` scope was not granted, the user has
  * no organization, or the membership payload was too large to embed — so absence is not a reliable
  * signal for any single one of those. `null` is accepted for forward-compatibility but is not
- * currently emitted. Absent from M2M tokens.
+ * currently emitted.
  * A claim of unexpected shape is treated as absent, never returned malformed.
  */
   org_id?: string | null;
   /**
  * Caller's role in the active organization. `null` means an active org with no role resolved —
- * distinct from the field being absent. Absent from M2M tokens.
+ * distinct from the field being absent.
  * A claim of unexpected shape is treated as absent, never returned malformed.
  */
   org_role?: string | null;
   /**
  * All org memberships for this user. Present only when the serialized list fits the token's
  * claim-size budget; absent when it does not, so an absent list does not mean "no memberships".
- * Absent from M2M tokens.
  * An individual entry of unexpected shape is dropped from the array; the array itself is treated
  * as absent when it is not an array at all — never returned malformed.
  */
   org_memberships?: OrgMembership[];
-  /** True when this is an M2M token (client_credentials grant). Reliable marker — do not rely on absence of sessionId. */
-  isM2M?: boolean;
-  /** OAuth client ID (service identity). Present on M2M tokens only. */
-  clientId?: string;
-  /** Granted scopes as array. Present on M2M tokens; use auth.scopes.includes('api:read') for M2M permission checks. */
-  scopes?: string[];
   /**
    * True when this is an agent token issued via the RFC 8693 token-exchange
    * grant. The token represents an AI agent acting on behalf of the human
@@ -267,6 +271,25 @@ export interface TokenPayload {
     scopes: string[];
   };
 }
+
+/**
+ * A verified machine-to-machine token (`m2m` claim `true`: `client_credentials`, or a federation
+ * token exchange). It speaks for an OAuth client, not a user (RFC 9068 §5), so it has `clientId` and
+ * no `userId`, email, session or organization fields. Authorize it from `clientId` and `scopes`.
+ */
+export interface M2MTokenPayload extends TokenPayloadBase {
+  /** Reliable marker of an M2M token — do not rely on the absence of `sessionId`. */
+  isM2M: true;
+  /** The OAuth client the token was issued to: the `client_id` claim, or `azp` when `client_id` is absent. */
+  clientId: string;
+}
+
+/**
+ * Decoded access token with camelCase surface: a {@link UserTokenPayload} or an
+ * {@link M2MTokenPayload}, told apart by `isM2M`. Narrow before reading user fields:
+ * `if (auth.isM2M) { auth.clientId } else { auth.userId }`.
+ */
+export type TokenPayload = UserTokenPayload | M2MTokenPayload;
 
 /**
  * Enriched SDK error with actionable developer guidance.
@@ -341,9 +364,10 @@ export interface VerifyRakomiTokenBaseOptions {
    */
   clockTolerance?: number;
   /**
-   * Pin the token's `client_id` claim (either mode). A token without a
-   * `client_id` claim (session-issued tokens) is REJECTED when this pin is
-   * set — fail-closed, never fail-open.
+   * Pin the token's client id (either mode): its `client_id` claim, or `azp` when `client_id` is
+   * absent. A token naming no client is REJECTED when this pin is set — fail-closed, never
+   * fail-open. A token whose `client_id` and `azp` differ is refused with `token/client_id_conflict`
+   * whether or not a pin is set.
    */
   requiredClientId?: string;
   /**

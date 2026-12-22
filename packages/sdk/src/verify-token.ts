@@ -13,12 +13,14 @@ import {
 } from './claim-guards.js';
 import {
   AUTH_ENVIRONMENT_MISMATCH,
+  TOKEN_CLIENT_ID_CONFLICT,
   TOKEN_CLIENT_MISMATCH,
   TOKEN_EXPIRED,
   TOKEN_INVALID_ALGORITHM,
   TOKEN_INVALID_AUDIENCE,
   TOKEN_INVALID_ISSUER,
   TOKEN_INVALID_SIGNATURE,
+  TOKEN_INVALID_TYPE,
   TOKEN_MALFORMED,
   TOKEN_MISSING_CLAIMS,
   TOKEN_NOT_YET_VALID,
@@ -29,9 +31,12 @@ import { isAllowedSigningAlgorithm } from './internal/signing-algorithms.js';
 import type { JwksCache } from './jwks-cache.js';
 import type {
   DpopVerifyOptions,
+  M2MTokenPayload,
   SessionMetadata,
   TokenMetadata,
   TokenPayload,
+  TokenPayloadBase,
+  UserTokenPayload,
   VerifyResult,
 } from './types.js';
 import { enforceDpopBinding } from './verify-dpop-binding.js';
@@ -101,7 +106,7 @@ export interface VerifyTokenCoreOptions {
   requireAccessTokenTyp?: boolean;
   /** Reject unless the token's `tenant_id` claim equals this value (absent claim ⇒ reject). */
   requiredTenantId?: string;
-  /** Reject unless the token's `client_id` claim equals this value (absent claim ⇒ reject). */
+  /** Reject unless the token's client id (`client_id`, else `azp`) equals this value (no client id ⇒ reject). */
   requiredClientId?: string;
   /**
    * Request context for a DPoP-bound token (`cnf.jkt`). A token carrying `cnf` is rejected with
@@ -114,7 +119,7 @@ export interface VerifyTokenCoreOptions {
  * Verify a Rakomi access token against `audience` (default: the platform audience) and the configured `issuer` (matched
  * exactly; there is no default). Only a JWT typed as an access token (`typ` `at+jwt` or
  * `application/at+jwt`, RFC 9068 §4) is accepted: an ID token, logout token or SET signed by the same
- * issuer is rejected with `token/malformed` before any claim is read. A DPoP-bound token (`cnf.jkt`)
+ * issuer is rejected with `token/invalid_type` before any claim is read. A DPoP-bound token (`cnf.jkt`)
  * additionally needs `dpop` — the request's proof, method and URL — or it is rejected with
  * `token/invalid_dpop_proof`.
  */
@@ -160,7 +165,7 @@ export async function verifyTokenWithOptions<T extends TokenPayload = TokenPaylo
     if (options.requireAccessTokenTyp) {
       const typ = typeof header.typ === 'string' ? header.typ.toLowerCase() : '';
       if (typ !== 'at+jwt' && typ !== 'application/at+jwt') {
-        return { ok: false, error: TOKEN_MALFORMED() };
+        return { ok: false, error: TOKEN_INVALID_TYPE() };
       }
     }
     kid = header.kid;
@@ -193,10 +198,16 @@ export async function verifyTokenWithOptions<T extends TokenPayload = TokenPaylo
       return { ok: false, error: TOKEN_INVALID_AUDIENCE() };
     }
 
+    const clientIdResult = resolveTokenClientId(payload.client_id, payload.azp);
+    if (!clientIdResult.ok) {
+      return clientIdResult;
+    }
+    const tokenClientId = clientIdResult.data;
+
     if (options.requiredTenantId !== undefined && payload.tenant_id !== options.requiredTenantId) {
       return { ok: false, error: TOKEN_TENANT_MISMATCH() };
     }
-    if (options.requiredClientId !== undefined && payload.client_id !== options.requiredClientId) {
+    if (options.requiredClientId !== undefined && tokenClientId !== options.requiredClientId) {
       return { ok: false, error: TOKEN_CLIENT_MISMATCH() };
     }
 
@@ -207,6 +218,9 @@ export async function verifyTokenWithOptions<T extends TokenPayload = TokenPaylo
     }
 
     const isM2MToken = payload.m2m === true;
+    if (isM2MToken && tokenClientId === undefined) {
+      return { ok: false, error: TOKEN_MISSING_CLAIMS() };
+    }
     if (!isM2MToken) {
       const userRequired =
         payload.is_anonymous === true ? USER_REQUIRED_CLAIMS : [...USER_REQUIRED_CLAIMS, ...NON_GUEST_USER_REQUIRED_CLAIMS];
@@ -270,26 +284,38 @@ export async function verifyTokenWithOptions<T extends TokenPayload = TokenPaylo
       'array of org membership objects',
     );
 
-    const mapped: TokenPayload = {
-      userId: payload.sub as string,
-      ...(payload.email ? { email: payload.email as string } : {}),
+    const scopes = typeof payload.scope === 'string' ? payload.scope.split(' ').filter(Boolean) : [];
+    const base: TokenPayloadBase = {
       tenantId: payload.tenant_id as string,
-      ...(payload.sid ? { sessionId: payload.sid as string } : {}),
       iss: payload.iss as string,
       aud: (Array.isArray(payload.aud) ? payload.aud[0] : payload.aud) as string,
       exp: payload.exp as number,
       iat: payload.iat as number,
       jti: payload.jti as string,
-      ...(payload.mfa_verified === true ? {
-        mfaVerified: true,
-        mfaVerifiedAt: payload.mfa_verified_at as string | undefined,
-      } : {}),
       ...(guardedAmr !== undefined ? { amr: guardedAmr } : {}),
       ...(guardedAcr !== undefined ? { acr: guardedAcr } : {}),
       ...(payload.auth_time != null ? { authTime: payload.auth_time as number } : {}),
       roles: guardedRoles ?? [],
       permissions: guardedPermissions ?? [],
       environment: tokenEnv,
+      ...(scopes.length > 0 ? { scopes } : {}),
+    };
+
+    if (isM2MToken) {
+      const m2m: M2MTokenPayload = { ...base, isM2M: true, clientId: tokenClientId as string };
+      return { ok: true, data: m2m as T };
+    }
+
+    const mapped: UserTokenPayload = {
+      ...base,
+      userId: payload.sub as string,
+      ...(tokenClientId !== undefined ? { clientId: tokenClientId } : {}),
+      ...(payload.email ? { email: payload.email as string } : {}),
+      ...(payload.sid ? { sessionId: payload.sid as string } : {}),
+      ...(payload.mfa_verified === true ? {
+        mfaVerified: true,
+        mfaVerifiedAt: payload.mfa_verified_at as string | undefined,
+      } : {}),
       ...(guardedPublicMetadata !== undefined ? { publicMetadata: guardedPublicMetadata } : {}),
       ...(payload.is_anonymous === true ? { isAnonymous: true } : {}),
       ...(typeof payload.is_minor === 'boolean' ? { isMinor: payload.is_minor } : {}),
@@ -297,48 +323,55 @@ export async function verifyTokenWithOptions<T extends TokenPayload = TokenPaylo
       ...(guardedOrgId !== undefined ? { org_id: guardedOrgId } : {}),
       ...(guardedOrgRole !== undefined ? { org_role: guardedOrgRole } : {}),
       ...(guardedOrgMemberships !== undefined ? { org_memberships: guardedOrgMemberships } : {}),
-      ...(payload.m2m === true ? { isM2M: true } : {}),
-      ...(payload.client_id ? { clientId: payload.client_id as string } : {}),
-      ...(payload.scope ? { scopes: (payload.scope as string).split(' ').filter(Boolean) } : {}),
     };
 
     const actClaim = payload.act as { sub?: unknown } | undefined | null;
     if (actClaim && typeof actClaim === 'object' && typeof actClaim.sub === 'string') {
       mapped.isAgentToken = true;
-      const tokenScopes = typeof payload.scope === 'string'
-        ? (payload.scope as string).split(' ').filter(Boolean)
-        : [];
-      mapped.agent = { clientId: actClaim.sub, scopes: tokenScopes };
+      mapped.agent = { clientId: actClaim.sub, scopes };
     }
 
-    if (!mapped.isM2M) {
-      const nowSecondsForMeta = Math.floor(Date.now() / 1000);
-      const expiresIn = Math.max(0, (payload.exp as number) - nowSecondsForMeta);
+    const nowSecondsForMeta = Math.floor(Date.now() / 1000);
+    const expiresIn = Math.max(0, (payload.exp as number) - nowSecondsForMeta);
 
-      const tokenMeta: TokenMetadata = { expiresIn };
+    const tokenMeta: TokenMetadata = { expiresIn };
 
-      const session: SessionMetadata = {
-        expiresAt: new Date((payload.exp as number) * 1000).toISOString(),
-        isExpiringSoon: false,
-      };
+    const session: SessionMetadata = {
+      expiresAt: new Date((payload.exp as number) * 1000).toISOString(),
+      isExpiringSoon: false,
+    };
 
-      if (typeof payload.session_max_lifetime_exp === 'number') {
-        session.maxLifetimeExpiresAt = new Date(payload.session_max_lifetime_exp * 1000).toISOString();
-      }
-
-      const maxLifeRemaining = typeof payload.session_max_lifetime_exp === 'number'
-        ? Math.max(0, payload.session_max_lifetime_exp - nowSecondsForMeta)
-        : Infinity;
-      session.isExpiringSoon = Math.min(tokenMeta.expiresIn, maxLifeRemaining) < 300;
-
-      mapped.session = session;
-      mapped.token = tokenMeta;
+    if (typeof payload.session_max_lifetime_exp === 'number') {
+      session.maxLifetimeExpiresAt = new Date(payload.session_max_lifetime_exp * 1000).toISOString();
     }
+
+    const maxLifeRemaining = typeof payload.session_max_lifetime_exp === 'number'
+      ? Math.max(0, payload.session_max_lifetime_exp - nowSecondsForMeta)
+      : Infinity;
+    session.isExpiringSoon = Math.min(tokenMeta.expiresIn, maxLifeRemaining) < 300;
+
+    mapped.session = session;
+    mapped.token = tokenMeta;
 
     return { ok: true, data: mapped as T };
   } catch (err) {
     return { ok: false, error: mapJoseError(err) };
   }
+}
+
+/**
+ * The token's client id: `client_id`, else `azp`. Each claim is either absent or a non-empty
+ * string; when both are there they must be equal.
+ */
+function resolveTokenClientId(clientId: unknown, azp: unknown): VerifyResult<string | undefined> {
+  const isUsable = (value: unknown): value is string => typeof value === 'string' && value !== '';
+  if ((clientId !== undefined && !isUsable(clientId)) || (azp !== undefined && !isUsable(azp))) {
+    return { ok: false, error: TOKEN_MISSING_CLAIMS() };
+  }
+  if (clientId !== undefined && azp !== undefined && clientId !== azp) {
+    return { ok: false, error: TOKEN_CLIENT_ID_CONFLICT() };
+  }
+  return { ok: true, data: clientId ?? azp };
 }
 
 function mapJoseError(err: unknown) {
@@ -356,6 +389,9 @@ function mapJoseError(err: unknown) {
       return TOKEN_INVALID_AUDIENCE();
     }
     if (err.claim === 'nbf') {
+      return TOKEN_NOT_YET_VALID();
+    }
+    if (err.claim === 'iat' && err.reason === 'check_failed') {
       return TOKEN_NOT_YET_VALID();
     }
     return TOKEN_MISSING_CLAIMS();

@@ -29,7 +29,7 @@
   "packages": [
     {
       "name": "@rakomi/node",
-      "version": "0.24.0",
+      "version": "0.25.0",
       "tagPrefix": "sdk",
       "emittedSymbols": [],
       "fileCount": 45
@@ -1143,7 +1143,7 @@
     },
     {
       "path": "packages/sdk/src/claim-guards.ts",
-      "sha256": "sha256:5a0b46e10126b7a0528b3b95869a468a45c2a5ab9eb4ff8f4028f5d9b7311153"
+      "sha256": "sha256:f284a27c7c220b8014a200ecf01d653824767548999d9e503e97060aa7b4491a"
     },
     {
       "path": "packages/sdk/src/client.ts",
@@ -1175,7 +1175,7 @@
     },
     {
       "path": "packages/sdk/src/errors.ts",
-      "sha256": "sha256:378cad2ad6158e98635c6293786a3533a3f1e467977eb902e791303b74f04fd6"
+      "sha256": "sha256:9c6444bbce611b839cbcfca917fec1b1a5ef54774a04341d2b127f3b31f4377d"
     },
     {
       "path": "packages/sdk/src/eudi.ts",
@@ -1191,7 +1191,7 @@
     },
     {
       "path": "packages/sdk/src/index.ts",
-      "sha256": "sha256:7d5673a151fe855ad04bcdb61d5625d8af8294914dcc8ebea3c766d54f9867ce"
+      "sha256": "sha256:108c240a152b523a832e5bc0c0d9c012c967c7400b0e5ded3f55b1b3ded283ba"
     },
     {
       "path": "packages/sdk/src/internal/auth-time.ts",
@@ -1279,7 +1279,7 @@
     },
     {
       "path": "packages/sdk/src/types.ts",
-      "sha256": "sha256:a8bb2796ea8f8b3b29c05fd0a030d936fdf28e776ac3eabcc54d136ba9a4c6b6"
+      "sha256": "sha256:6b50b539dee19efab6bbb2076a49669fc3707f337f065856ba2dbe9d0cd2d8c0"
     },
     {
       "path": "packages/sdk/src/verify-dpop-binding.ts",
@@ -1299,7 +1299,7 @@
     },
     {
       "path": "packages/sdk/src/verify-token.ts",
-      "sha256": "sha256:ac1d68ded8ab83bcdda9b136436de775b5efa98ede6eccdacffe461949cd6a3c"
+      "sha256": "sha256:d6d6b341711cc9793a77b80b266e1badd6b4e8023ed8e7f2ee62e07378a3099a"
     },
     {
       "path": "packages/sdk/src/verify-webhook.ts",
