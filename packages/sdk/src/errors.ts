@@ -42,6 +42,7 @@ export const ERROR_CODES = {
   TOKEN_EXPIRED: 'token/expired',
   TOKEN_INVALID_SIGNATURE: 'token/invalid_signature',
   TOKEN_MALFORMED: 'token/malformed',
+  TOKEN_INVALID_TYPE: 'token/invalid_type',
   TOKEN_INVALID_ALGORITHM: 'token/invalid_algorithm',
   TOKEN_MISSING_CLAIMS: 'token/missing_claims',
   TOKEN_INVALID_ISSUER: 'token/invalid_issuer',
@@ -49,6 +50,7 @@ export const ERROR_CODES = {
   TOKEN_NOT_YET_VALID: 'token/not_yet_valid',
   TOKEN_TENANT_MISMATCH: 'token/tenant_mismatch',
   TOKEN_CLIENT_MISMATCH: 'token/client_mismatch',
+  TOKEN_CLIENT_ID_CONFLICT: 'token/client_id_conflict',
   TOKEN_INVALID_DPOP_PROOF: 'token/invalid_dpop_proof',
   CONFIG_MISSING_PIN: 'config/missing_pin',
   CONFIG_MISSING_ISSUER: 'config/missing_issuer',
@@ -118,6 +120,13 @@ export const TOKEN_MALFORMED = () =>
     'Ensure you are passing a complete JWT string (header.payload.signature)',
   );
 
+export const TOKEN_INVALID_TYPE = () =>
+  createError(
+    'token/invalid_type',
+    'Token is not an access token (JWT header typ must be at+jwt)',
+    'Pass the access token (RFC 9068 typ at+jwt), not an ID token, logout token or any other JWT',
+  );
+
 export const TOKEN_INVALID_ALGORITHM = () =>
   createError(
     'token/invalid_algorithm',
@@ -149,7 +158,7 @@ export const TOKEN_INVALID_AUDIENCE = () =>
 export const TOKEN_NOT_YET_VALID = () =>
   createError(
     'token/not_yet_valid',
-    'Token nbf (not before) is in the future',
+    'Token nbf (not before) or iat (issued at) is in the future',
     'Check system clock synchronization or increase clockTolerance in SDK config',
     'new Rakomi({ apiKey: "...", clockTolerance: 60 })',
   );
@@ -168,15 +177,25 @@ export const TOKEN_TENANT_MISMATCH = () =>
   );
 
 /**
- * Resource-server client pin mismatch: the token's `client_id` claim does not
- * match `requiredClientId` (or the claim is absent — session-issued tokens
- * carry no `client_id` and cannot satisfy a client pin).
+ * Resource-server client pin mismatch: the token's client id (its `client_id` claim, or `azp`
+ * when `client_id` is absent) does not match `requiredClientId`, or the token names no client.
  */
 export const TOKEN_CLIENT_MISMATCH = () =>
   createError(
     'token/client_mismatch',
-    'Token client_id does not match the required client pin',
-    'The token was issued to a different OAuth client, or was issued without a client_id (session flows). Verify requiredClientId, or drop the pin if session tokens should be accepted.',
+    'Token client id does not match the required client pin',
+    'The token was issued to a different OAuth client (its client_id, or azp when client_id is absent), or names no client. Verify requiredClientId.',
+  );
+
+/**
+ * The token names two different OAuth clients: its `client_id` claim (RFC 9068 §2.2) and its `azp`
+ * claim (OIDC Core §2) differ. Rakomi never issues such a token, so it is refused whatever the pins.
+ */
+export const TOKEN_CLIENT_ID_CONFLICT = () =>
+  createError(
+    'token/client_id_conflict',
+    'Token client_id and azp name different clients',
+    'A Rakomi access token names one client: client_id and azp, when both are present, are equal. Do not accept this token; check where it was issued.',
   );
 
 /**

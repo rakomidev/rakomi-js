@@ -42,10 +42,12 @@ const rakomi = new RakomiClient({
 });
 
 const result = await rakomi.verifyToken(token);
-if (result.ok) {
-  console.log('User ID:', result.data.userId);
-} else {
+if (!result.ok) {
   console.error('Error:', result.error.code);
+} else if (result.data.isM2M) {
+  console.log('Client ID:', result.data.clientId); // an M2M token has no userId
+} else {
+  console.log('User ID:', result.data.userId);
 }
 ```
 

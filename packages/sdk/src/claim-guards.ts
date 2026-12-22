@@ -1,5 +1,5 @@
 
-import type { OrgMembership, TokenPayload } from './types.js';
+import type { OrgMembership, UserTokenPayload } from './types.js';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -86,7 +86,7 @@ export function guardPublicMetadata(value: unknown): Record<string, unknown> | u
  * All four required fields must match their published type, or the entire claim is omitted — no
  * partial `subscription` is ever returned (a half-populated subscription is not a meaningful state).
  */
-export function guardSubscription(value: unknown): TokenPayload['subscription'] | undefined {
+export function guardSubscription(value: unknown): UserTokenPayload['subscription'] | undefined {
   if (!isPlainObject(value)) return undefined;
   const { plan_id, plan_name, status, current_period_end } = value;
   if (
