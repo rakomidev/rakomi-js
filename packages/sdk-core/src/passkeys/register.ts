@@ -13,12 +13,21 @@ import { malformedResponseError, passkeyError } from './errors.js';
 import { type AuthHeadersProvider, passkeyRequest, readJson } from './http.js';
 import type {
   PasskeyCeremonyAdapter,
+  PasskeyErrorCode,
   PublicKeyCredentialCreationOptionsJSON,
   RegisterPasskeyResult,
 } from './types.js';
 
 const NICKNAME_MIN = 1;
 const NICKNAME_MAX = 64;
+
+/** Finish errors that reach the caller as they are, not as PASSKEY_FINISH_FAILED. */
+const FINISH_PASSTHROUGH: ReadonlySet<PasskeyErrorCode> = new Set<PasskeyErrorCode>([
+  'PASSKEY_ALREADY_REGISTERED',
+  'PASSKEY_STEP_UP_REQUIRED',
+  'PASSKEY_ATTESTATION_REFUSED',
+  'PASSKEY_ATTESTATION_UNAVAILABLE',
+]);
 
 export interface RegisterPasskeyInput {
   http: HttpClient;
@@ -102,11 +111,9 @@ export async function registerPasskey(input: RegisterPasskeyInput): Promise<Regi
     },
   });
   if (!finish.ok) {
-    const error =
-      finish.error.code === 'PASSKEY_ALREADY_REGISTERED' ||
-      finish.error.code === 'PASSKEY_STEP_UP_REQUIRED'
-        ? finish.error
-        : passkeyError('PASSKEY_FINISH_FAILED', finish.error.message);
+    const error = FINISH_PASSTHROUGH.has(finish.error.code)
+      ? finish.error
+      : passkeyError('PASSKEY_FINISH_FAILED', finish.error.message);
     return { ok: false, error, ceremonyCompleted: true };
   }
 

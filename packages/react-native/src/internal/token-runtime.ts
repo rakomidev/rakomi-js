@@ -11,7 +11,7 @@
  * `deriveTenantStorageKey(tenantId, 'refresh_token')` and prefixed with `'v1:'` integrity tag.
  * - Biometric gate: when `biometric: true`, refresh-token READ requires `BiometricGate.authenticate`
  * AND the secure-store `requireAuthentication` flag — belt-and-suspenders.
- * - Definitive auth errors (`invalid_grant`, a bare 401, …): clear immediately, ZERO retry.
+ * - Definitive auth errors (`invalid_grant`, the API's session-ending codes): clear immediately, ZERO retry.
  * - Transient errors (offline, 5xx, 429, 408): the session is kept; retry 3x with jittered
  *   exponential backoff (~2s / 8s / 30s), waiting longer when the server sends `Retry-After`
  *   (capped). An exhausted budget surfaces a typed `REFRESH_FAILED`/`'network'` error and leaves
@@ -41,6 +41,7 @@ import {
   getErrorMessage,
   type HttpClient,
   isCancelledRefreshResult,
+  isCanonicalCompactJws,
   isSettledRefreshResult,
   issuerDiscoveryUrls,
   type IssuerJwksUriResolver,
@@ -907,6 +908,7 @@ export class TokenRuntime {
  */
   async verifyAccessToken(token: string): Promise<VerifyAccessTokenResult> {
     if (this.expectedIssuer === '') return { ok: false, reason: 'missing_issuer' };
+    if (!isCanonicalCompactJws(token)) return { ok: false, reason: 'malformed' };
     try {
       const cache = await this.issuerKeys();
       const result = await cache.withKeyRotationRetry((keySet) =>
@@ -1090,6 +1092,7 @@ export class TokenRuntime {
    */
   private async verifyIdToken(idToken: string, userId: string): Promise<'verified' | 'refused' | 'keys_unavailable'> {
     if (this.expectedIssuer === '') return 'refused';
+    if (!isCanonicalCompactJws(idToken)) return 'refused';
     try {
       const cache = await this.issuerKeys();
       const result = await cache.withKeyRotationRetry((keySet) =>
@@ -1839,6 +1842,7 @@ export class TokenRuntime {
   private scheduleRetry(error: AuthError, duringRestore: boolean, epoch: number): boolean {
     if (epoch !== this.sessionEpoch) return false;
     if (error.code === 'INVALID_CONFIG') return this.holdForConfigError(error, duringRestore);
+    if (error.code === 'CODE_EXCHANGE_FAILED') return this.holdForConfigError(toTransientError(error), duringRestore);
     const transient = toTransientError(error);
     this.lastRefreshError = transient;
     if (duringRestore) this.restorePending = true;

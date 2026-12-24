@@ -381,6 +381,16 @@ export interface RakomiProviderProps {
    * `aud` that names this value is refused. A non-empty string.
    */
   audience?: string;
+  /**
+   * RFC 8707 resource indicator: the API your access tokens are for, an absolute `https` URI without
+   * a fragment, query or user information, in printable ASCII, at most 2048 bytes (an IDN host is sent
+   * in its `xn--` form). The token's `aud` is the exact string sent, so the provider sends the
+   * canonical form (lower-case host, port 443 and one trailing slash dropped, dot-segments removed) on
+   * the authorization request and repeats it in the code exchange. Unless you set `audience`, the
+   * expected `aud` is that canonical form. The provider throws for a value that is not accepted, and
+   * for what is not supported yet (an IP address as host, a path character outside RFC 3986 `pchar`).
+   */
+  resource?: string;
   redirectUrl?: string;
   /**
    * Where the issuer's logout page returns the browser after `signOut()` ends the hosted login.

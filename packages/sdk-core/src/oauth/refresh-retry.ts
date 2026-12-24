@@ -5,9 +5,12 @@
  * `POST /oauth/token` refresh failures end a session and which only delay it:
  *
  * - **Definitive** (the session is over; clear it, never retry): a 4xx carrying an RFC 6749 §5.2
- *   `error` of `invalid_grant`, `invalid_client`, `invalid_token`, `unauthorized_client` or
- *   `access_denied`, or a bare 401 (client authentication failed) — except a code rejecting the
- *   publishable key, which is a configuration error that keeps the session. Also a 2xx whose body the SDK
+ *   `error` of `invalid_grant`, `invalid_token`, `unauthorized_client` or `invalid_client` (on a refresh
+ *   the client was revoked, deactivated or deleted), or one of the API's own session-ending codes
+ *   ({@link DEFINITIVE_OAUTH_ERRORS}) — except a code rejecting the publishable key, which is a
+ *   configuration error that keeps the session. `access_denied` (not a token-endpoint error) and a
+ *   bare 401 without an OAuth error body (a proxy or gateway answer) say nothing about the refresh
+ *   token: the session is kept and the error is surfaced, never retried. Also a 2xx whose body the SDK
  *   cannot read: the server already rotated the refresh token, and presenting it again would be a
  *   reuse that revokes every session of the user.
  * - **Retry once, now** ({@link isRefreshRetryOnceStatus}): a 5xx other than 503 and 521–523, or a
@@ -42,10 +45,19 @@ const JITTER_FRACTION = 0.2;
 
 const DEFINITIVE_OAUTH_ERRORS: ReadonlySet<string> = new Set([
   'invalid_grant',
-  'invalid_client',
   'invalid_token',
   'unauthorized_client',
-  'access_denied',
+  'invalid_client',
+  'invalid_refresh_token',
+  'refresh_expired',
+  'session_expired',
+  'session_max_lifetime',
+  'session_inactive',
+  'token_reuse_detected',
+  'race_condition_detected',
+  'user_blocked',
+  'pending_parental_consent',
+  'account_deletion_pending',
 ]);
 
 /**
@@ -61,7 +73,7 @@ const DEFINITIVE_OAUTH_ERRORS: ReadonlySet<string> = new Set([
  *    expires, then the session ends locally.
  * 3. **The server answered** with a 503 (and `Retry-After`), 521-523, 429, 408 or any error other than
  *    `invalid_grant`: the token was not consumed by that answer; keep it and retry later with backoff.
- *    `invalid_grant` (RFC 6749 §5.2) ends the session.
+ *    `invalid_grant` (RFC 6749 §5.2) ends the session, as do the API's own session-ending codes.
  * 4. **A 2xx whose body cannot be read**: the server rotated the token; it is never presented again.
  */
 
@@ -119,15 +131,14 @@ export function isApiKeyRejection(oauthError: string | undefined): boolean {
 
 /**
  * `true` when a refresh-grant rejection means the session is over: the server answered with a
- * non-transient 4xx naming the grant or the client as invalid, or a bare 401. A 403 without one
- * of those codes (for example from a proxy in front of the API) is not definitive, and neither is
- * a 401 that rejects the publishable key ({@link isApiKeyRejection}).
+ * non-transient 4xx naming the grant (RFC 6749 §5.2 `invalid_grant`), the client or the session as gone.
+ * Not definitive, so the session is kept: `access_denied`, a bare 401 without an error code (a proxy or gateway answer), a 403 without a
+ * session-ending code, and a 401 that rejects the publishable key ({@link isApiKeyRejection}).
  */
 export function isDefinitiveRefreshRejection(status: number, oauthError: string | undefined): boolean {
   if (status < 400 || status >= 500 || isTransientStatus(status)) return false;
   if (isApiKeyRejection(oauthError)) return false;
-  if (oauthError !== undefined && DEFINITIVE_OAUTH_ERRORS.has(oauthError)) return true;
-  return status === 401;
+  return oauthError !== undefined && DEFINITIVE_OAUTH_ERRORS.has(oauthError);
 }
 
 /**

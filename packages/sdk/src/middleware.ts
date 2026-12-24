@@ -136,6 +136,9 @@ export function resolveVerbose(_req: MiddlewareRequest, environmentOverride?: Sd
 const BEARER_CHALLENGE = 'Bearer realm="rakomi"';
 const BEARER_INVALID_TOKEN_CHALLENGE = 'Bearer realm="rakomi", error="invalid_token"';
 
+/** `Retry-After` (seconds) on a 503 the middleware answers: the key set or the replay store was unavailable. */
+const UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
+
 export function createMiddleware(
   verifyTokenFn: VerifyTokenFn,
   options?: MiddlewareOptions,
@@ -200,9 +203,14 @@ export function createMiddleware(
 
         if (!result.ok) {
           const code = result.error.code;
-          const status = code === 'jwks/fetch_failed' || code === 'jwks/invalid_response' ? 503
+          const replayStoreDown = code === 'token/invalid_dpop_proof'
+            && (result.error as { details?: { reason?: string } }).details?.reason === 'replay_check_unavailable';
+          const status = code === 'jwks/fetch_failed' || code === 'jwks/invalid_response' || replayStoreDown ? 503
             : code.startsWith('config/') ? 500
             : 401;
+          if (status === 503 && typeof res.setHeader === 'function') {
+            res.setHeader('Retry-After', String(UNAVAILABLE_RETRY_AFTER_SECONDS));
+          }
           if (status === 401 && typeof res.setHeader === 'function') {
             res.setHeader(
               'WWW-Authenticate',
@@ -233,7 +241,7 @@ export function createMiddleware(
           return;
         }
 
-        res.status(401).json(formatWireError(error, verbose));
+        res.status(500).json(formatWireError(error, verbose));
       }
     })();
   };

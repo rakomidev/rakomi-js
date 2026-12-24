@@ -263,6 +263,16 @@ export type PasskeyErrorCode =
   | 'PASSKEY_NOT_FOUND'
   /** 409 on delete — this is the user's last sign-in method. */
   | 'PASSKEY_LAST_METHOD'
+  /**
+   * 400 `passkey/attestation_refused` on register — the tenant's passkey attestation policy (verify or allowlist)
+   * refused this authenticator. The same authenticator is refused every time: offer another one or another method.
+   */
+  | 'PASSKEY_ATTESTATION_REFUSED'
+  /**
+   * 503 `passkey/attestation_unavailable` on register — the server cannot check attestation right now. Wait
+   * (`retryAfterMs`, present only when the server sent `Retry-After`), then start a new ceremony.
+   */
+  | 'PASSKEY_ATTESTATION_UNAVAILABLE'
   /** A client-side guard tripped (e.g. nickname length). Rejected locally, zero network calls. */
   | 'PASSKEY_INVALID_INPUT'
   /** The credential itself can never work again here (RP-ID mismatch, unknown/revoked credential). */

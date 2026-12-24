@@ -24,6 +24,11 @@ export interface AuthorizeUrlOptions extends AuthenticationRequestOptions {
    * `signIn()` generates, sends and checks one on every redirect sign-in.
    */
   nonce?: string;
+  /**
+   * RFC 8707 resource indicator: the API the access token is for (an absolute `https` URI without a
+   * fragment, query or user information). Throws `InvalidAuthorizationParameterError` otherwise.
+   */
+  resource?: string;
 }
 
 /**
@@ -52,5 +57,6 @@ export function buildAuthorizeUrl(options: AuthorizeUrlOptions): string {
     prompt: options.prompt,
     maxAge: options.maxAge,
     ...(options.nonce !== undefined ? { nonce: options.nonce } : {}),
+    ...(options.resource !== undefined ? { resource: options.resource } : {}),
   });
 }

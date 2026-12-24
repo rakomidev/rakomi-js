@@ -30,6 +30,8 @@ const NEXT_ACTION: Record<PasskeyErrorCode, PasskeyNextAction> = {
   PASSKEY_DISABLED: 'abort',
   PASSKEY_NOT_FOUND: 'abort',
   PASSKEY_LAST_METHOD: 'abort',
+  PASSKEY_ATTESTATION_REFUSED: 'abort',
+  PASSKEY_ATTESTATION_UNAVAILABLE: 'backoff',
   PASSKEY_INVALID_INPUT: 'abort',
   PASSKEY_CREDENTIAL_UNUSABLE: 'abort',
   PASSKEY_SIGN_IN_FAILED: 'retry',
@@ -139,6 +141,14 @@ export function mapPasskeyHttpError(
       return passkeyError('PASSKEY_LAST_METHOD', apiMessage);
     }
     return passkeyError('PASSKEY_ALREADY_REGISTERED', apiMessage);
+  }
+
+  if (status === 400 && apiCode === 'passkey/attestation_refused') {
+    return passkeyError('PASSKEY_ATTESTATION_REFUSED', apiMessage);
+  }
+  if (status === 503 && apiCode === 'passkey/attestation_unavailable') {
+    const retryAfterMs = parseRetryAfterMs(ctx.retryAfter, ctx.now ?? Date.now());
+    return passkeyError('PASSKEY_ATTESTATION_UNAVAILABLE', apiMessage, retryAfterMs === undefined ? undefined : { retryAfterMs });
   }
 
   if (status === 400 && ctx.surface === 'step-up') {

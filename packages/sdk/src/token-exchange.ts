@@ -14,9 +14,11 @@
  * or mobile client code. Agents run server-side; if you need a browser-side
  * agent flow, use CIBA.
  */
+import { OAUTH_INVALID_REQUEST } from './errors.js';
 import { clientBasicAuthorization } from './internal/client-basic-auth.js';
 import { resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
 import { ISSUER_REQUEST_TIMEOUT_MS, requestSignal } from './internal/request-timeout.js';
+import { appendResources, resourceValues } from './internal/resource-indicator.js';
 import {
   TOKEN_EXCHANGE_ACCESS_TOKEN_TYPE,
   TOKEN_EXCHANGE_GRANT_TYPE,
@@ -30,6 +32,13 @@ export interface TokenExchangeOptions {
   scope?: string | string[];
   /** Optional target audience for the agent token's `aud` claim. */
   audience?: string;
+  /**
+   * RFC 8707 resource indicator: the API the agent token is for, or a list of them (each is sent as its
+   * own `resource` parameter, in its canonical form). A value `canonicalResourceIndicator` refuses, or
+   * an empty list, is refused with `oauth/invalid_request` before anything is sent. Rakomi issues a
+   * token for one resource: a request that names more than one is refused by the server.
+   */
+  resource?: string | readonly string[];
 }
 
 export interface TokenExchangeResponse {
@@ -117,6 +126,10 @@ export async function exchangeTokenViaApi(
   if (options.audience !== undefined && options.audience.length > 0) {
     params.set('audience', options.audience);
   }
+
+  const resources = resourceValues(options.resource);
+  if ('refusal' in resources) return { ok: false, error: OAUTH_INVALID_REQUEST(resources.refusal) };
+  appendResources(params, resources.values);
 
   const endpoint = await resolveIssuerEndpoint(ctx.issuer, ctx.baseUrl, 'token_endpoint');
   if (!endpoint.ok) return endpoint;

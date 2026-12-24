@@ -212,4 +212,20 @@ export function rekorEntryFromBundle(attestation) {
   }
 }
 
+export function usableSlsaStatement(attestationsResponse) {
+  const statement = decodeInTotoStatement(selectAttestation(attestationsResponse, SLSA_PROVENANCE_V1))
+  if (!statement || !Array.isArray(statement.subject) || statement.subject.length === 0) {
+    throw new ProvenanceCheckError('the SLSA provenance statement has no subject[] yet')
+  }
+  return statement
+}
+
+export function usableRekorEntry(attestationsResponse) {
+  const rekor = rekorEntryFromBundle(selectAttestation(attestationsResponse, SLSA_PROVENANCE_V1))
+  if (!rekor.inclusionProofVerified || !rekor.certificateIssuer || !rekor.subjectDigest) {
+    throw new ProvenanceCheckError('the SLSA attestation has no complete Rekor entry yet (inclusion proof, certificate issuer and subject digest)')
+  }
+  return rekor
+}
+
 export { SCANNED_PREDICATE_FIELDS }
