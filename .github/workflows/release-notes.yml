@@ -20,13 +20,16 @@ permissions:
 
 jobs:
   release-notes:
-    # A failed/cancelled Publish run must never produce a release for a version that never shipped.
-    # workflow_dispatch carries no workflow_run context at all, so it is admitted unconditionally (the
-    # existing backfill path — the dispatched ref is validated by the resolution step below, same as before).
+    # A version that never reached npm never gets a Release: the steps below confirm the version on npm
+    # and run the post-publish checks again against what npm serves, whatever started this run.
+    # workflow_dispatch (the scheduled dispatcher, a manual run, a backfill) carries no workflow_run
+    # context, so it is admitted here and decided by those steps; the dispatched ref is validated below.
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     permissions:
       contents: write
+      attestations: read
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -85,6 +88,91 @@ jobs:
           echo "::error::npm never showed ${PKG_NAME}@${TAG_VERSION} as published after 60s of publish.yml reporting success — this points at registry replication lag or a publish that failed after this workflow's own trigger fired. Refusing to create a release for an unconfirmed version."
           exit 1
 
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: 24
+
+      # The one gate for every path that creates a Release (the schedule, a manual dispatch, a backfill):
+      # the post-publish checks of publish.yml run again here, against what npm serves now, with the same
+      # check scripts. The served tarball must carry this repository's GitHub attestation from publish.yml
+      # on this tag (that binds it to the bytes the release gates verified); the npm provenance subject
+      # and the Rekor entry must name that same digest; the predicate is scrubbed again.
+      #   every check exit 0                      -> a Release
+      #   only exit 0 and 2 (nothing usable served) -> a Release whose notes say what could not be checked
+      #   any exit 1, or any other result         -> no Release; an error naming the check fails this run
+      # The result travels as step outputs (not `$GITHUB_ENV`), so no later step can change it.
+      - name: Run the post-publish checks again against what npm serves
+        id: post-publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER_WORKFLOW: ${{ github.repository }}/.github/workflows/publish.yml
+          REPO: ${{ github.repository }}
+          PACK_ATTEMPTS: "40"
+          PACK_SLEEP: "30"
+        run: |
+          set -euo pipefail
+          TAG_SHA=$(git rev-list -n 1 "refs/tags/${TAG_NAME}")
+          PUB_DIR=$(mktemp -d)
+          PUB_TGZ=""
+          for ATTEMPT in $(seq 1 "${PACK_ATTEMPTS}"); do
+            if NAME=$(cd "${PUB_DIR}" && npm pack "${PKG_NAME}@${TAG_VERSION}" --ignore-scripts --silent); then
+              PUB_TGZ="${PUB_DIR}/${NAME}"
+              break
+            fi
+            echo "the registry does not serve ${PKG_NAME}@${TAG_VERSION} for download yet (attempt ${ATTEMPT})"
+            sleep "${PACK_SLEEP}"
+          done
+          RESULTS=""
+          record() { RESULTS="${RESULTS:+${RESULTS} }$1=$2"; }
+          if [ -z "${PUB_TGZ}" ] || [ ! -f "${PUB_TGZ}" ]; then
+            record published-tarball-attestation 2
+            record provenance-subject 2
+            record rekor-issuer 2
+          else
+            PUB_SHA512=$(node -e "const c=require('crypto'),f=require('fs');process.stdout.write('sha512:'+c.createHash('sha512').update(f.readFileSync(process.argv[1])).digest('hex'))" "${PUB_TGZ}")
+            RC=0
+            gh attestation verify "${PUB_TGZ}" --repo "${REPO}" \
+              --signer-workflow "${SIGNER_WORKFLOW}" --source-ref "refs/tags/${TAG_NAME}" --source-digest "${TAG_SHA}" \
+              --deny-self-hosted-runners || RC=$?
+            if [ "${RC}" != "0" ]; then RC=1; fi
+            record published-tarball-attestation "${RC}"
+            RC=0
+            node scripts/check-provenance-subject.mjs --package "${PKG_NAME}" --version "${TAG_VERSION}" --expect-digest "${PUB_SHA512}" || RC=$?
+            record provenance-subject "${RC}"
+            RC=0
+            node scripts/check-rekor-issuer.mjs --package "${PKG_NAME}" --version "${TAG_VERSION}" --expect-digest "${PUB_SHA512}" || RC=$?
+            record rekor-issuer "${RC}"
+          fi
+          RC=0
+          node scripts/check-provenance-predicate.mjs --package "${PKG_NAME}" --version "${TAG_VERSION}" || RC=$?
+          record provenance-predicate "${RC}"
+          echo "post-publish checks of ${PKG_NAME}@${TAG_VERSION}: ${RESULTS}"
+          FAILED=""
+          NOT_EVALUATED=""
+          for PAIR in ${RESULTS}; do
+            case "${PAIR#*=}" in
+              0) ;;
+              2) NOT_EVALUATED="${NOT_EVALUATED:+${NOT_EVALUATED}, }${PAIR%%=*}" ;;
+              *) FAILED="${FAILED:+${FAILED}, }${PAIR%%=*} (exit ${PAIR#*=})" ;;
+            esac
+          done
+          if [ -n "${FAILED}" ]; then
+            echo "::error title=Post-publish check failed, no release::${PKG_NAME}@${TAG_VERSION} is on npm, but these checks failed against what npm serves: ${FAILED}. No GitHub Release is created; investigate the published version."
+            {
+              echo "### ${PKG_NAME}@${TAG_VERSION}: post-publish check failed, no GitHub Release"
+              echo ""
+              echo "Failed: ${FAILED}. Results: ${RESULTS}."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [ -n "${NOT_EVALUATED}" ]; then
+            echo "::warning title=Post-publish checks not evaluated::${PKG_NAME}@${TAG_VERSION}: npm served nothing usable for ${NOT_EVALUATED}; the Release notes say so."
+            echo "result=not-evaluated" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=passed" >> "$GITHUB_OUTPUT"
+          fi
+          echo "not-evaluated=${NOT_EVALUATED}" >> "$GITHUB_OUTPUT"
+
       # A package's CHANGELOG.md may be missing for a given release (e.g. a version whose only change was
       # an internal dependency bump, or an older release predating this file) — that is treated the same
       # as "the file exists but has no matching version heading", both falling back to a minimal note
@@ -130,6 +218,9 @@ jobs:
       # The notes body only gains the extra SBOM paragraph below when no SBOM was found for this version —
       # the common case (SBOM present) is unaffected.
       - name: Build release notes body
+        env:
+          POST_PUBLISH_CHECKS: ${{ steps.post-publish.outputs.result }}
+          POST_PUBLISH_NOT_EVALUATED: ${{ steps.post-publish.outputs.not-evaluated }}
         run: |
           set -euo pipefail
           DESCRIPTION=$(node -p "require('./${PKG_DIR}/package.json').description || ''")
@@ -141,7 +232,15 @@ jobs:
             if [ "${SBOM_PRESENT:-true}" != "true" ]; then
               printf '\n## SBOM\nSBOM: not shipped in this version'"'"'s tarball.\n'
             fi
-            printf '\n## Provenance (verify it yourself)\nPublished from GitHub Actions via npm Trusted Publishing (OIDC), with SLSA Build L2 provenance and a Sigstore transparency-log (Rekor) entry. Verify the way a consumer does:\n```\nnpm audit signatures\n```\n\n'
+            case "${POST_PUBLISH_CHECKS:-}" in
+              passed)
+                printf '\n## Provenance (verify it yourself)\nPublished from GitHub Actions via npm Trusted Publishing (OIDC), with SLSA Build L2 provenance and a Sigstore transparency-log (Rekor) entry. Verify the way a consumer does:\n```\nnpm audit signatures\n```\n\n' ;;
+              not-evaluated)
+                printf '\n## Provenance (verify it yourself)\nPublished from GitHub Actions via npm Trusted Publishing (OIDC). When this release was created, npm did not yet serve what these checks need, so they could not be evaluated: %s. No check found a mismatch. Verify the package yourself before you rely on it:\n```\nnpm audit signatures\n```\n\n' "${POST_PUBLISH_NOT_EVALUATED}" ;;
+              *)
+                echo "::error::the post-publish checks left no result; refusing to write release notes" >&2
+                exit 1 ;;
+            esac
             printf '## Versioning & support\nThis is a **0.x** release — the public API may still change (SemVer 2.0.0 §4). Independently of SemVer, the EU Cyber Resilience Act (Regulation (EU) 2024/2847) Art. 13(8) support obligation attaches at market placement.\n\n'
             printf '## Docs\nhttps://docs.rakomi.dev/sdk/\n'
           } > /tmp/release-notes.md

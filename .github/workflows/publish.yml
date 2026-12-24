@@ -20,6 +20,7 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 150
     environment: release
     permissions:
       contents: read
@@ -171,28 +172,58 @@ jobs:
         with:
           subject-path: ${{ env.TGZ }}
 
+      # The step name is read by release-notes-dispatch.yml: a run whose upload succeeded is handed to
+      # release-notes.yml, which runs the post-publish checks again itself and decides on the Release.
       - name: Publish the verified bytes to npm with provenance
         run: npm publish "$TGZ" --provenance --access public --tag latest
+        id: npm-publish
 
+      # Every post-publish check runs once the upload succeeded, even after an earlier one failed, so a
+      # mismatch found by a later check is never hidden. Each records its exit code as a step output:
+      # 0 PASS, 1 FAIL, 2 CANNOT-EVALUATE (the registry served nothing usable within the wait).
       - name: Provenance subject digest == gate digest
-        run: node scripts/check-provenance-subject.mjs --package "$PKG_NAME" --version "$TAG_VERSION" --expect-digest "$GATE_SHA512"
+        id: post-subject
+        if: ${{ !cancelled() && steps.npm-publish.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          RC=0
+          node scripts/check-provenance-subject.mjs --package "$PKG_NAME" --version "$TAG_VERSION" --expect-digest "$GATE_SHA512" || RC=$?
+          echo "rc=${RC}" >> "$GITHUB_OUTPUT"
+          exit "${RC}"
       - name: Provenance predicate scrub — field-aware
-        run: node scripts/check-provenance-predicate.mjs --package "$PKG_NAME" --version "$TAG_VERSION"
+        id: post-predicate
+        if: ${{ !cancelled() && steps.npm-publish.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          RC=0
+          node scripts/check-provenance-predicate.mjs --package "$PKG_NAME" --version "$TAG_VERSION" || RC=$?
+          echo "rc=${RC}" >> "$GITHUB_OUTPUT"
+          exit "${RC}"
       - name: Rekor inclusion-proof issuer assertion
-        run: node scripts/check-rekor-issuer.mjs --package "$PKG_NAME" --version "$TAG_VERSION" --expect-digest "$GATE_SHA512"
+        id: post-rekor
+        if: ${{ !cancelled() && steps.npm-publish.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          RC=0
+          node scripts/check-rekor-issuer.mjs --package "$PKG_NAME" --version "$TAG_VERSION" --expect-digest "$GATE_SHA512" || RC=$?
+          echo "rc=${RC}" >> "$GITHUB_OUTPUT"
+          exit "${RC}"
 
       # The command VERIFY.md gives a third party, run on the bytes the registry serves: the published
       # tarball must be the gate-verified one and its GitHub attestation must verify, else the job fails.
       - name: GitHub attestation of the published tarball verifies (VERIFY.md §1)
+        id: post-verify
+        if: ${{ !cancelled() && steps.npm-publish.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           SIGNER_WORKFLOW: rakomidev/rakomi-js/.github/workflows/publish.yml
         run: |
           set -euo pipefail
+          trap 'echo "rc=$?" >> "$GITHUB_OUTPUT"' EXIT
           PUB_DIR="$RUNNER_TEMP/published"
           mkdir -p "$PUB_DIR"
           PUB_TGZ=""
-          for ATTEMPT in 1 2 3 4 5 6 7 8 9 10; do
+          for ATTEMPT in $(seq 1 40); do
             if NAME=$(cd "$PUB_DIR" && npm pack "${PKG_NAME}@${TAG_VERSION}" --ignore-scripts --silent); then
               PUB_TGZ="$PUB_DIR/$NAME"
               break
@@ -200,7 +231,7 @@ jobs:
             echo "the registry does not serve ${PKG_NAME}@${TAG_VERSION} yet (attempt $ATTEMPT)"
             sleep 30
           done
-          test -n "$PUB_TGZ" && test -f "$PUB_TGZ" || { echo "ERROR: could not download ${PKG_NAME}@${TAG_VERSION} from the registry"; exit 1; }
+          test -n "$PUB_TGZ" && test -f "$PUB_TGZ" || { echo "CANNOT-EVALUATE: the registry did not serve ${PKG_NAME}@${TAG_VERSION} for download within 20 min"; exit 2; }
           PUB_SHA512=$(node -e "const c=require('crypto'),f=require('fs');process.stdout.write('sha512:'+c.createHash('sha512').update(f.readFileSync(process.argv[1])).digest('hex'))" "$PUB_TGZ")
           if [ "$PUB_SHA512" != "$GATE_SHA512" ]; then
             echo "ERROR: the registry serves other bytes ($PUB_SHA512) than the verified tarball ($GATE_SHA512)"
@@ -211,3 +242,37 @@ jobs:
             --signer-workflow "$SIGNER_WORKFLOW" --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" \
             --deny-self-hosted-runners
           echo "${PKG_NAME}@${TAG_VERSION}: published bytes = verified bytes; GitHub attestation verified"
+
+      # Never silent: a version that reached npm while a check after the upload failed gets an error
+      # annotation naming every failed check and its exit code. Whether it gets a GitHub Release is
+      # decided by release-notes.yml, which runs these checks again against what npm serves.
+      - name: Report the post-publish checks that failed
+        if: ${{ !cancelled() && steps.npm-publish.outcome == 'success' && failure() }}
+        env:
+          SUBJECT: ${{ steps.post-subject.outcome }}/${{ steps.post-subject.outputs.rc }}
+          PREDICATE: ${{ steps.post-predicate.outcome }}/${{ steps.post-predicate.outputs.rc }}
+          REKOR: ${{ steps.post-rekor.outcome }}/${{ steps.post-rekor.outputs.rc }}
+          TARBALL: ${{ steps.post-verify.outcome }}/${{ steps.post-verify.outputs.rc }}
+        run: |
+          set -euo pipefail
+          FAILED=""
+          for ROW in "provenance-subject=${SUBJECT}" "provenance-predicate=${PREDICATE}" "rekor-issuer=${REKOR}" "published-tarball-attestation=${TARBALL}"; do
+            CHECK="${ROW%%=*}"
+            OUTCOME="${ROW#*=}"
+            OUTCOME="${OUTCOME%%/*}"
+            RC="${ROW##*/}"
+            if [ "${OUTCOME}" = "failure" ]; then
+              case "${RC}" in
+                2) MEANING="CANNOT-EVALUATE, nothing usable served" ;;
+                *) MEANING="FAIL" ;;
+              esac
+              FAILED="${FAILED:+${FAILED}, }${CHECK} (exit ${RC:-unknown}, ${MEANING})"
+            fi
+          done
+          echo "::error title=On npm, post-publish check failed::${PKG_NAME}@${TAG_VERSION} is on npm, but these post-publish checks failed: ${FAILED:-unknown}. release-notes.yml runs them again before any GitHub Release is created."
+          {
+            echo "### ${PKG_NAME}@${TAG_VERSION}: on npm, post-publish checks failed"
+            echo ""
+            echo "Failed: ${FAILED:-unknown}. A GitHub Release is created only if the checks pass when release-notes.yml runs them again (a marked Release if the registry still serves nothing usable); a FAIL there means no Release."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
