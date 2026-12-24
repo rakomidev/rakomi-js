@@ -28,5 +28,32 @@ export function isAcceptableSigningJwk(jwk: JWK): boolean {
   if (jwk.use !== undefined && jwk.use !== 'sig') return false;
   if (!isAllowedSigningAlgorithm(jwk.alg)) return false;
   if (jwk.alg === 'ES256') return jwk.kty === 'EC' && jwk.crv === 'P-256';
-  return jwk.kty === 'RSA';
+  return jwk.kty === 'RSA' && isUsableRsaPublicKey(jwk);
+}
+
+const MIN_RSA_MODULUS_BITS = 2048;
+const MIN_RSA_PUBLIC_EXPONENT = 65537n;
+const MAX_RSA_PUBLIC_EXPONENT_BITS = 256;
+
+function base64urlToBigInt(value: unknown): bigint | null {
+  if (typeof value !== 'string' || value.length === 0 || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
+  if (value.length % 4 === 1) return null;
+  const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
+  let hex = '';
+  for (let i = 0; i < binary.length; i += 1) hex += binary.charCodeAt(i).toString(16).padStart(2, '0');
+  return hex.length === 0 ? null : BigInt(`0x${hex}`);
+}
+
+/**
+ * An RSA verification key is usable only with a modulus of at least 2048 bits (RFC 7518 §3.3) and an odd public
+ * exponent of at least 65537 and under 2^256 (NIST SP 800-56B Rev. 2 §6.2): with `e = 1` every padded digest is a
+ * valid signature, and a small or even exponent is not an RSA public key a signer would publish.
+ */
+function isUsableRsaPublicKey(jwk: JWK): boolean {
+  if (typeof jwk.e === 'string' && jwk.e.length > 48) return false;
+  const n = base64urlToBigInt(jwk.n);
+  const e = base64urlToBigInt(jwk.e);
+  if (n === null || e === null) return false;
+  if (n.toString(2).length < MIN_RSA_MODULUS_BITS) return false;
+  return e >= MIN_RSA_PUBLIC_EXPONENT && e % 2n === 1n && e.toString(2).length <= MAX_RSA_PUBLIC_EXPONENT_BITS;
 }

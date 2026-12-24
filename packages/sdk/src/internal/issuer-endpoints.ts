@@ -8,6 +8,7 @@ import {
 import type { SdkError, VerifyResult } from '../types.js';
 import { discoveryOriginFor } from './issuer.js';
 import { issuerDiscoveryUrls } from './issuer-jwks.js';
+import { isValidRequestTimeoutMs, type RequestSignal, requestSignal, requestTimeoutMs } from './request-timeout.js';
 
 /** The endpoints of the discovery document this SDK may call. */
 export type IssuerEndpointName =
@@ -35,7 +36,18 @@ const SAME_ORIGIN_ENDPOINTS: ReadonlySet<IssuerEndpointName> = new Set([
   'revocation_endpoint',
 ]);
 
-const DISCOVERY_TIMEOUT_MS = 5000;
+/** Default limit of one discovery read (both well-known URLs). */
+export const DISCOVERY_TIMEOUT_MS = 5000;
+
+/** How one discovery read is bounded: the caller's time limit and signal. */
+export interface DiscoveryRequestOptions {
+  /** Time limit of the whole read in milliseconds (default 5 000); an unusable value (0, NaN, out of range) uses the default. */
+  timeoutMs?: number;
+  /** Cancels the read. */
+  signal?: AbortSignal;
+  /** The `fetch` the read is sent with (a proxy agent, instrumentation, tests). Default: the global `fetch`. */
+  fetch?: typeof globalThis.fetch;
+}
 const CACHE_TTL_MS = 60 * 60 * 1000;
 /** A failed read is kept this long, so a refresh loop against a document that is down stays cheap. */
 const FAILURE_TTL_MS = 5000;
@@ -154,7 +166,24 @@ function endpointsOf(doc: unknown, issuer: string, documentUrl: string): VerifyR
   return { ok: true, data: endpoints };
 }
 
-async function readEndpoints(issuer: string, discoveryOrigin: string | undefined): Promise<VerifyResult<IssuerEndpoints>> {
+/** The answer of a read cut short by its signal: cancelled by the caller, or out of time. */
+function abortedRead(control: RequestSignal): VerifyResult<IssuerEndpoints> {
+  return {
+    ok: false,
+    error: OAUTH_DISCOVERY_UNAVAILABLE(
+      control.cancelledByCaller()
+        ? 'the request was cancelled by the caller'
+        : `the discovery document did not answer within ${control.timeoutMs} ms`,
+    ),
+  };
+}
+
+async function readEndpoints(
+  issuer: string,
+  discoveryOrigin: string | undefined,
+  control: RequestSignal,
+  fetchImpl: typeof globalThis.fetch = fetch,
+): Promise<VerifyResult<IssuerEndpoints>> {
   let urls: string[];
   try {
     urls = issuerDiscoveryUrls(issuer, discoveryOrigin);
@@ -163,14 +192,16 @@ async function readEndpoints(issuer: string, discoveryOrigin: string | undefined
   }
   let lastProblem = 'no discovery document at either well-known URL';
   for (const url of urls) {
+    if (control.signal.aborted) return abortedRead(control);
     let response: Response;
     try {
-      response = await fetch(url, {
+      response = await fetchImpl(url, {
         headers: { Accept: 'application/json' },
         redirect: 'error',
-        signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+        signal: control.signal,
       });
     } catch (err) {
+      if (control.signal.aborted) return abortedRead(control);
       lastProblem = err instanceof Error ? err.message : 'network error';
       continue;
     }
@@ -185,6 +216,7 @@ async function readEndpoints(issuer: string, discoveryOrigin: string | undefined
     }
     const body = await readJson(response);
     if (!body.ok) {
+      if (control.signal.aborted) return abortedRead(control);
       lastProblem = body.problem;
       continue;
     }
@@ -193,15 +225,21 @@ async function readEndpoints(issuer: string, discoveryOrigin: string | undefined
   return { ok: false, error: OAUTH_DISCOVERY_UNAVAILABLE(lastProblem) };
 }
 
+function keep(key: string, read: VerifyResult<IssuerEndpoints>): void {
+  issuerEndpointCache.set(key, { result: read, expiresAt: Date.now() + (read.ok ? CACHE_TTL_MS : FAILURE_TTL_MS) });
+}
+
 /**
  * The endpoint `name` of `issuer`, read from its verified discovery document (fetched from
  * `baseUrl` for a platform issuer, from the issuer's own origin otherwise). A trusted document is
- * kept for an hour, a failure for five seconds. Never rejects.
+ * kept for an hour, a failure for five seconds. `request` bounds a read: its `timeoutMs` and
+ * `signal` (see the file header). Never rejects.
  */
 export async function resolveIssuerEndpoint(
   issuer: string | undefined,
   baseUrl: string | undefined,
   name: IssuerEndpointName,
+  request: DiscoveryRequestOptions = {},
 ): Promise<VerifyResult<string>> {
   if (issuer === undefined || issuer === '') return { ok: false, error: CONFIG_MISSING_ISSUER() };
   const origin = discoveryOriginFor(issuer, baseUrl);
@@ -209,15 +247,20 @@ export async function resolveIssuerEndpoint(
 
   let result: VerifyResult<IssuerEndpoints>;
   const hit = issuerEndpointCache.get(key);
+  const callerBound =
+    request.signal !== undefined || request.fetch !== undefined || isValidRequestTimeoutMs(request.timeoutMs);
   if (hit !== undefined && Date.now() < hit.expiresAt) {
     result = hit.result;
+  } else if (callerBound) {
+    const control = requestSignal(request.signal, requestTimeoutMs(request.timeoutMs, DISCOVERY_TIMEOUT_MS));
+    result = await readEndpoints(issuer, origin, control, request.fetch);
+    if (result.ok || !control.signal.aborted) keep(key, result);
   } else {
     let pending = inFlight.get(key);
     if (pending === undefined) {
-      pending = readEndpoints(issuer, origin)
+      pending = readEndpoints(issuer, origin, requestSignal(undefined, DISCOVERY_TIMEOUT_MS))
         .then((read) => {
-          const ttl = read.ok ? CACHE_TTL_MS : FAILURE_TTL_MS;
-          issuerEndpointCache.set(key, { result: read, expiresAt: Date.now() + ttl });
+          keep(key, read);
           return read;
         })
         .finally(() => inFlight.delete(key));

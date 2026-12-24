@@ -18,6 +18,7 @@ import {
 } from './errors.js';
 import { resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
 import { ISSUER_REQUEST_TIMEOUT_MS, requestSignal } from './internal/request-timeout.js';
+import { appendResources, resourceValues } from './internal/resource-indicator.js';
 import type { OAuthTokenResponse, SdkError, VerifyResult } from './types.js';
 
 const DEFAULT_BASE_URL = 'https://api.rakomi.com';
@@ -37,6 +38,13 @@ export interface StartDeviceAuthorizationOptions {
   scope?: string | string[];
   /** OIDC nonce — propagated into id_token at success-poll time. */
   nonce?: string;
+  /**
+   * RFC 8707 resource indicator: the API the token is for, or a list of them (each is sent as its own
+   * `resource` parameter, in its canonical form). A value `canonicalResourceIndicator` refuses, or an
+   * empty list, is refused with `oauth/invalid_request` before anything is sent. Rakomi issues a token
+   * for one resource: a request that names more than one is refused by the server.
+   */
+  resource?: string | readonly string[];
   baseUrl?: string;
   /**
    * The issuer of your environment, exactly (the `iss` its tokens carry). Required: the endpoints
@@ -59,6 +67,14 @@ export interface PollForDeviceTokenOptions {
   deviceCode: string;
   clientId: string;
   clientSecret?: string;
+  /**
+   * RFC 8707 resource indicator: the API the token is for, or a list of them (each is sent as its own
+   * `resource` parameter, in its canonical form). A value `canonicalResourceIndicator` refuses, or an
+   * empty list, is refused with `oauth/invalid_request` before anything is sent. Send the same value as
+   * the device authorization request. Rakomi issues a token for one resource: a request that names more
+   * than one is refused by the server.
+   */
+  resource?: string | readonly string[];
   baseUrl?: string;
   /**
    * The issuer of your environment, exactly (the `iss` its tokens carry). Required: the endpoints
@@ -83,6 +99,13 @@ export interface RunDeviceFlowOptions {
   clientSecret?: string;
   scope?: string | string[];
   nonce?: string;
+  /**
+   * RFC 8707 resource indicator: the API the token is for, or a list of them (each is sent as its own
+   * `resource` parameter, in its canonical form). A value `canonicalResourceIndicator` refuses, or an
+   * empty list, is refused with `oauth/invalid_request` before anything is sent. Rakomi issues a token
+   * for one resource: a request that names more than one is refused by the server.
+   */
+  resource?: string | readonly string[];
   baseUrl?: string;
   /**
    * The issuer of your environment, exactly (the `iss` its tokens carry). Required: the endpoints
@@ -112,6 +135,9 @@ export async function startDeviceAuthorization(
     body.set('scope', Array.isArray(options.scope) ? options.scope.join(' ') : options.scope);
   }
   if (options.nonce) body.set('nonce', options.nonce);
+  const resources = resourceValues(options.resource);
+  if ('refusal' in resources) return { ok: false, error: OAUTH_INVALID_REQUEST(resources.refusal) };
+  appendResources(body, resources.values);
 
   const endpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'device_authorization_endpoint');
   if (!endpoint.ok) return endpoint;
@@ -181,8 +207,11 @@ export async function pollForDeviceToken(
   };
   if (options.clientSecret) params.client_secret = options.clientSecret;
   const body = new URLSearchParams(params);
+  const resources = resourceValues(options.resource);
+  if ('refusal' in resources) return { ok: false, error: OAUTH_INVALID_REQUEST(resources.refusal) };
+  appendResources(body, resources.values);
 
-  const endpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint');
+  const endpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint', options.signal !== undefined ? { signal: options.signal } : {});
   if (!endpoint.ok) return endpoint;
 
   let response: Response;
@@ -265,6 +294,7 @@ export async function awaitDeviceTokens(
       deviceCode: options.deviceCode,
       clientId: options.clientId,
       clientSecret: options.clientSecret,
+      resource: options.resource,
       baseUrl: options.baseUrl,
       issuer: options.issuer,
       signal: options.signal,
@@ -312,6 +342,7 @@ export async function run(
     clientSecret: options.clientSecret,
     scope: options.scope,
     nonce: options.nonce,
+    resource: options.resource,
     baseUrl: options.baseUrl,
     issuer: options.issuer,
   });
@@ -335,6 +366,7 @@ export async function run(
     clientId: options.clientId,
     clientSecret: options.clientSecret,
     intervalSeconds: issued.data.interval,
+    resource: options.resource,
     timeoutMs: options.timeoutMs ?? issued.data.expires_in * 1000,
     baseUrl: options.baseUrl,
     issuer: options.issuer,

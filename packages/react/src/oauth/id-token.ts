@@ -8,6 +8,7 @@
 
 import { jwtVerify } from 'jose';
 
+import { isCanonicalCompactJws } from '@rakomi/sdk-core';
 import {
   ALLOWED_SIGNING_ALGORITHMS,
   createIssuerJwksUriResolver,
@@ -111,6 +112,7 @@ export function createIdTokenVerifier(options: {
   const jwks = options.keys ?? createIssuerKeys(options);
 
   return async (idToken: string, userId: string): Promise<IdTokenVerdict> => {
+    if (!isCanonicalCompactJws(idToken)) return 'refused';
     try {
       const { payload } = await jwks().withKeyRotationRetry((keySet) =>
         jwtVerify(idToken, keySet, {
@@ -152,6 +154,7 @@ export function createAccessTokenVerifier(options: {
   const jwks = options.keys ?? createIssuerKeys(options);
 
   return async (accessToken: string): Promise<AccessTokenVerdict> => {
+    if (!isCanonicalCompactJws(accessToken)) return { verdict: 'refused' };
     try {
       const { payload } = await jwks().withKeyRotationRetry((keySet) =>
         jwtVerify(accessToken, keySet, {

@@ -6,6 +6,7 @@ export {
   maybeThrowAnonymousExpired,
 } from './anonymous.js';
 export { RakomiClient } from './client.js';
+export { canonicalResourceIndicator } from './internal/resource-indicator.js';
 export type { CreateDpopProverOptions, DpopProver } from './dpop.js';
 export { createDpopProver } from './dpop.js';
 export type { CreateDpopSessionOptions, DpopDowngradeInfo } from './dpop-session.js';
@@ -203,12 +204,15 @@ export {
 } from './authz.js';
 export {
   buildAuthorizeUrl,
+  buildEndSessionUrl,
+  clientCredentials,
   exchangeCode,
   generateNonce,
   generatePKCE,
   generateState,
   refreshAgentToken,
   refreshToken,
+  revokeToken,
   rotateRefreshKey,
 } from './oauth.js';
 export { hasPermission, hasRole } from './rbac.js';
@@ -263,9 +267,11 @@ export type {
   ChallengeErrorCode,
   ChallengeOptions,
   CibaRequestCreatedWebhookData,
+  ClientCredentialsOptions,
   DpopJtiHook,
   DpopProofRejectionReason,
   DpopVerifyOptions,
+  EndSessionUrlOptions,
   IdTokenPayload,
   LogoutTokenPayload,
   M2MTokenPayload,
@@ -273,6 +279,7 @@ export type {
   MiddlewareOptions,
   OAuthExchangeOptions,
   OAuthRefreshOptions,
+  OAuthRevokeOptions,
   OAuthRotateOptions,
   OAuthTokenResponse,
   OrgMembership,

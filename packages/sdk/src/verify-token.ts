@@ -27,6 +27,7 @@ import {
   TOKEN_REVOKED,
   TOKEN_TENANT_MISMATCH,
 } from './errors.js';
+import { isCanonicalCompactJws } from './internal/compact-jws.js';
 import { isAllowedSigningAlgorithm } from './internal/signing-algorithms.js';
 import type { JwksCache } from './jwks-cache.js';
 import type {
@@ -157,6 +158,7 @@ export async function verifyTokenWithOptions<T extends TokenPayload = TokenPaylo
   let kid: string | undefined;
   let headerAlg: string | undefined;
   try {
+    if (!isCanonicalCompactJws(token)) return { ok: false, error: TOKEN_MALFORMED() };
     const header = decodeProtectedHeader(token);
     if (!isAllowedSigningAlgorithm(header.alg)) {
       return { ok: false, error: TOKEN_INVALID_ALGORITHM() };

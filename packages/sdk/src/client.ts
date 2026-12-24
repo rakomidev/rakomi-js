@@ -15,7 +15,10 @@ import {
   pollCiba as pollCibaImpl,
 } from './ciba.js';
 import { CredentialsClient } from './credentials.js';
-import { resolveAuthorizationEndpoint as resolveAuthorizationEndpointImpl } from './discovery.js';
+import {
+  resolveAuthorizationEndpoint as resolveAuthorizationEndpointImpl,
+  type ResolveAuthorizationEndpointOptions,
+} from './discovery.js';
 import {
   CONFIG_INVALID_BASE_URL,
   CONFIG_INVALID_OPTION,
@@ -35,12 +38,14 @@ import type { MiddlewareRequest, MiddlewareResponse, NextFunction } from './midd
 import { createMiddleware } from './middleware.js';
 import {
   buildAuthorizeUrl as buildAuthorizeUrlImpl,
+  clientCredentials as clientCredentialsImpl,
   exchangeCode as exchangeCodeImpl,
   generateNonce as generateNonceImpl,
   generatePKCE as generatePKCEImpl,
   generateState as generateStateImpl,
   refreshAgentToken as refreshAgentTokenImpl,
   refreshToken as refreshTokenImpl,
+  revokeToken as revokeTokenImpl,
 } from './oauth.js';
 import { OrganizationsClient } from './organizations.js';
 import {
@@ -53,9 +58,11 @@ import type {
   AgentTokenRefreshOptions,
   AgentTokenRefreshResult,
   AuthorizeUrlOptions,
+  ClientCredentialsOptions,
   MiddlewareOptions,
   OAuthExchangeOptions,
   OAuthRefreshOptions,
+  OAuthRevokeOptions,
   OAuthTokenResponse,
   PkceChallenge,
   RakomiConfig,
@@ -288,10 +295,39 @@ export class RakomiClient {
   /**
    * The `authorization_endpoint` of this client's `issuer`, from its discovery document (fetched
    * from `baseUrl` for a platform issuer) — pass it as {@link AuthorizeUrlOptions.authorizationEndpoint}
-   * to {@link buildAuthorizeUrl}. Never throws; `config/missing_issuer` without an `issuer`.
+   * to {@link buildAuthorizeUrl}. `timeoutMs` bounds the discovery read (default 5 000), `signal`
+   * cancels it, `fetch` sends it (default: the client's `fetch` config). Never throws;
+   * `config/missing_issuer` without an `issuer`.
    */
-  resolveAuthorizationEndpoint(): Promise<VerifyResult<string>> {
-    return resolveAuthorizationEndpointImpl(this.issuer ?? '', { baseUrl: this.baseUrl });
+  resolveAuthorizationEndpoint(
+    options: Omit<ResolveAuthorizationEndpointOptions, 'baseUrl'> = {},
+  ): Promise<VerifyResult<string>> {
+    const fetchImpl = options.fetch ?? this.tokenRequestDefaults.fetch;
+    return resolveAuthorizationEndpointImpl(this.issuer ?? '', {
+      baseUrl: this.baseUrl,
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      ...(fetchImpl !== undefined ? { fetch: fetchImpl } : {}),
+    });
+  }
+
+  /**
+   * Revoke one token (RFC 7009) at the `revocation_endpoint` of this client's `issuer`, with this
+   * client's credentials in the request body. `timeoutMs` and `fetch` default to the client's config.
+   * Never throws; see {@link revokeTokenImpl | revokeToken}.
+   */
+  async revokeToken(
+    options: Omit<OAuthRevokeOptions, 'clientId' | 'clientSecret'> & { clientId?: string; clientSecret?: string },
+  ): Promise<VerifyResult<void>> {
+    const issuer = options.issuer ?? this.issuer;
+    return revokeTokenImpl({
+      ...options,
+      ...this.tokenRequestFor(options),
+      clientId: options.clientId ?? this.clientId,
+      clientSecret: options.clientSecret ?? this.clientSecret,
+      baseUrl: options.baseUrl ?? this.baseUrl,
+      ...(issuer !== undefined ? { issuer } : {}),
+    });
   }
 
   /** `timeoutMs` and `fetch` of a call: its own when set (not undefined), otherwise the client's default. */
@@ -323,6 +359,25 @@ export class RakomiClient {
   ): Promise<VerifyResult<OAuthTokenResponse>> {
     const issuer = options.issuer ?? this.issuer;
     return refreshTokenImpl({
+      ...options,
+      ...this.tokenRequestFor(options),
+      clientId: options.clientId ?? this.clientId,
+      clientSecret: options.clientSecret ?? this.clientSecret,
+      baseUrl: options.baseUrl ?? this.baseUrl,
+      ...(issuer !== undefined ? { issuer } : {}),
+    });
+  }
+
+  /**
+   * An access token for this client itself (RFC 6749 §4.4 `client_credentials`), cached per scope and
+   * `resource` until shortly before it ends; concurrent calls share one request and a failure is never
+   * cached. See {@link clientCredentials}. Never throws.
+   */
+  async clientCredentials(
+    options: Omit<ClientCredentialsOptions, 'clientId' | 'clientSecret'> & { clientId?: string; clientSecret?: string } = {},
+  ): Promise<VerifyResult<OAuthTokenResponse>> {
+    const issuer = options.issuer ?? this.issuer;
+    return clientCredentialsImpl({
       ...options,
       ...this.tokenRequestFor(options),
       clientId: options.clientId ?? this.clientId,

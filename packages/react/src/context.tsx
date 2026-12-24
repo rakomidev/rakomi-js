@@ -30,9 +30,11 @@ import {
   AUTH_TIME_CLOCK_TOLERANCE_SECONDS,
   authenticationRequestParameters,
   authTimeMaxAgeFailure,
+  canonicalResourceIndicator,
   decodeJwtPayload,
   idTokenNonceMatches,
   redirectUriShapeError,
+  RESOURCE_INDICATOR_REFUSAL,
 } from '@rakomi/sdk-core';
 import { RAKOMI_PLATFORM_AUDIENCE } from './_inlined-symbols.js';
 
@@ -53,7 +55,7 @@ import {
   createIssuerKeys,
   type IdTokenVerifier,
 } from './oauth/id-token.js';
-import { pendingMaxAgeEntry, pendingMaxAgeFor, pendingNonceEntry, pendingNonceFor } from './oauth/pending-max-age.js';
+import { pendingMaxAgeEntry, pendingMaxAgeFor, pendingNonceEntry, pendingNonceFor, pendingResourceEntry, pendingResourceFor } from './oauth/pending-max-age.js';
 import { generatePKCE } from './oauth/pkce.js';
 import { REFUSED_SIGN_IN_REVOKE_WAIT_MS, settledWithin } from './oauth/refused-sign-in.js';
 import {
@@ -192,7 +194,10 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
       : undefined);
 
   const issuer = props.issuer?.trim() ?? '';
-  const audience = props.audience === undefined ? RAKOMI_PLATFORM_AUDIENCE : String(props.audience).trim();
+  const resource = props.resource?.trim() === '' ? undefined : props.resource?.trim();
+  const canonicalResource = resource === undefined ? undefined : canonicalResourceIndicator(resource);
+  const audience =
+    props.audience === undefined ? (canonicalResource ?? RAKOMI_PLATFORM_AUDIENCE) : String(props.audience).trim();
   const postLogoutRedirectUrl = props.postLogoutRedirectUrl ?? redirectUrl;
 
   const parentContext = useContext(RakomiContext);
@@ -210,6 +215,10 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
     throw new Error(
       '[Rakomi] issuer is required: the exact `iss` of your environment\'s tokens (an https URL without a trailing slash, http only on localhost).',
     );
+  }
+
+  if (resource !== undefined && canonicalResource === undefined) {
+    throw new Error(`[Rakomi] resource ${RESOURCE_INDICATOR_REFUSAL}`);
   }
 
   if (audience === '') {
@@ -338,6 +347,7 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
         removeSessionItem(`rakomi:${clientId}:pkce_verifier`);
         removeSessionItem(`rakomi:${clientId}:return_to`);
         removeSessionItem(`rakomi:${clientId}:max_age`);
+        removeSessionItem(`rakomi:${clientId}:resource`);
       };
 
       if (errorParam) {
@@ -401,6 +411,14 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
           const requestedMaxAge = pendingMaxAgeFor(getSessionItem(maxAgeKey), stateParam);
           const nonceKey = `rakomi:${clientId}:nonce`;
           const sentNonce = pendingNonceFor(getSessionItem(nonceKey), stateParam);
+          const resourceKey = `rakomi:${clientId}:resource`;
+          const storedResource = canonicalResource === undefined ? undefined : pendingResourceFor(getSessionItem(resourceKey), stateParam);
+          const sentResource =
+            storedResource === undefined
+              ? undefined
+              : storedResource !== 'invalid' && canonicalResourceIndicator(storedResource) === storedResource && storedResource === canonicalResource
+                ? storedResource
+                : 'invalid';
 
           cleanOAuthParams(url);
 
@@ -408,6 +426,7 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
           removeSessionItem(returnToKey);
           removeSessionItem(maxAgeKey);
           removeSessionItem(nonceKey);
+          removeSessionItem(resourceKey);
 
           const issFailure = await callbackIssFailure(issValues, issuer, signOutDepsRef.current?.metadata);
           if (issFailure !== undefined) {
@@ -426,6 +445,10 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
             await reportCallbackFailure({ code: 'SIGN_IN_FAILED', message: 'max_age_invalid' });
             return;
           }
+          if (sentResource === 'invalid') {
+            await reportCallbackFailure({ code: 'SIGN_IN_FAILED', message: 'resource_invalid' });
+            return;
+          }
           if (sentNonce === 'invalid') {
             await reportCallbackFailure({ code: 'SIGN_IN_FAILED', message: 'nonce_invalid' });
             return;
@@ -442,6 +465,7 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
             redirectUri: redirectUrl,
             clientId,
             tokenEndpoint: tokenEndpoint.url,
+            ...(sentResource !== undefined ? { resource: sentResource } : {}),
           });
 
           if (result.ok) {
@@ -767,6 +791,11 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
         setSessionItem(`rakomi:${clientId}:return_to`, returnTo);
       }
       setSessionItem(`rakomi:${clientId}:nonce`, pendingNonceEntry(state, nonce));
+      if (canonicalResource !== undefined) {
+        setSessionItem(`rakomi:${clientId}:resource`, pendingResourceEntry(state, canonicalResource));
+      } else {
+        removeSessionItem(`rakomi:${clientId}:resource`);
+      }
       if (authentication.maxAge != null) {
         setSessionItem(`rakomi:${clientId}:max_age`, pendingMaxAgeEntry(state, authentication.maxAge, requestedAt));
       } else {
@@ -787,6 +816,7 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
         codeChallenge,
         authorizationEndpoint: resolvedEndpoint.url,
         nonce,
+        ...(canonicalResource !== undefined ? { resource: canonicalResource } : {}),
         ...(options?.scope !== undefined ? { scope: options.scope } : {}),
         ...authentication,
       });
@@ -794,7 +824,7 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
       window.location.href = authorizeUrl;
       return { status: 'redirect' };
     },
-    [clientId, baseUrl, redirectUrl],
+    [clientId, baseUrl, redirectUrl, canonicalResource],
   );
 
   /**

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, fstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import process from 'node:process';
@@ -14,7 +14,8 @@ import { runConnect } from './commands/connect.js';
 import { runLogin, runLoginCi } from './commands/login.js';
 import { runLogout } from './commands/logout.js';
 import { runMcpToolsCi } from './commands/mcp.js';
-import { runTenantsClaim, runTenantsCreate, runTenantsList, runTenantsMemberships, runTenantsRelease } from './commands/tenants.js';
+import { runOAuthClientsCreateBotPrincipal, runOAuthClientsList, runOAuthClientsMarkBotPrincipal } from './commands/oauth-clients.js';
+import { runTenantsClaim, runTenantsCreate, runTenantsList, runTenantsMemberships, runTenantsRelease, runTenantsRename } from './commands/tenants.js';
 import { runUpgrade } from './commands/upgrade.js';
 import { runUse } from './commands/use.js';
 import { runWhoami } from './commands/whoami.js';
@@ -35,6 +36,9 @@ export interface RunDeps {
   readonly cwd: string;
   readonly version: string;
   readonly isTTY: boolean;
+  /** Whether standard output is a pipe or a socket. `oauth-clients create-bot-principal` writes a client secret there
+   * and refuses anything else (a terminal, a regular file); absent counts as not a pipe (fail closed). */
+  readonly stdoutIsPipe?: boolean;
   readonly fetchImpl: FetchLike;
   readonly session: SessionStore;
   readonly keys: KeyStore;
@@ -78,6 +82,7 @@ const GLOBAL_OPTIONS = {
   'cimd-url': { type: 'string' },
   status: { type: 'boolean' },
   name: { type: 'string' },
+  env: { type: 'string' },
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'V' },
 } as const;
@@ -311,7 +316,50 @@ async function dispatch(args: readonly string[], deps: RunDeps): Promise<ExitCod
         );
         return EXIT.OK;
       }
-      throw new UsageError('Usage: rakomi tenants <create|list|claim|release> ...');
+      if (sub === 'rename') {
+        await runTenantsRename(
+          { ...authHttpDeps, session: deps.session, keys: deps.keys, json, dryRun, stdout: deps.stdout },
+          {
+            tenantId: typeof values.tenant === 'string' ? values.tenant : undefined,
+            environment: typeof values.env === 'string' ? values.env : undefined,
+            name: typeof values.name === 'string' ? values.name : undefined,
+          },
+        );
+        return EXIT.OK;
+      }
+      throw new UsageError('Usage: rakomi tenants <create|list|memberships|claim|release|rename> ...');
+    }
+
+    case 'oauth-clients': {
+      const [sub, ...clientArgs] = rest;
+      const oauthDeps = {
+        ...authHttpDeps,
+        session: deps.session,
+        keys: deps.keys,
+        dryRun,
+        env: deps.env,
+        json,
+        stdoutIsPipe: deps.stdoutIsPipe ?? false,
+        stdout: deps.stdout,
+        stderr: deps.stderr,
+      };
+      const tenantEnv = {
+        tenantId: typeof values.tenant === 'string' ? values.tenant : undefined,
+        environment: typeof values.env === 'string' ? values.env : undefined,
+      };
+      if (sub === 'create-bot-principal') {
+        await runOAuthClientsCreateBotPrincipal(oauthDeps, { ...tenantEnv, name: typeof values.name === 'string' ? values.name : undefined });
+        return EXIT.OK;
+      }
+      if (sub === 'mark-bot-principal') {
+        await runOAuthClientsMarkBotPrincipal(oauthDeps, { ...tenantEnv, clientRecordId: clientArgs[0] });
+        return EXIT.OK;
+      }
+      if (sub === 'list') {
+        await runOAuthClientsList(oauthDeps, tenantEnv);
+        return EXIT.OK;
+      }
+      throw new UsageError('Usage: rakomi oauth-clients <create-bot-principal|mark-bot-principal|list> --tenant <tenant-id> --env <environment> ...');
     }
 
     default:
@@ -371,6 +419,7 @@ async function main(): Promise<void> {
     cwd: process.cwd(),
     version,
     isTTY: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    stdoutIsPipe: fdIsPipe(1),
     fetchImpl: fetch,
     session: resolved.session,
     keys: resolved.keys,
@@ -378,6 +427,17 @@ async function main(): Promise<void> {
     detectClaudeCode: () => detectClaudeCodeCli(),
     ciEnv,
   });
+}
+
+/** Whether file descriptor `fd` is a pipe (FIFO) or a socket — never a terminal, a device or a regular file. Unknown
+ * (fstat fails) counts as not. */
+export function fdIsPipe(fd: number, fstat: (fd: number) => { isFIFO(): boolean; isSocket(): boolean } = fstatSync): boolean {
+  try {
+    const stat = fstat(fd);
+    return stat.isFIFO() || stat.isSocket();
+  } catch {
+    return false;
+  }
 }
 
 /** Presence-only, no version/behaviour probing — a `claude` binary error still counts as "detected". */

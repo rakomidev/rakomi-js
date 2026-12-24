@@ -22,6 +22,7 @@ import {
   TOKEN_NOT_YET_VALID,
 } from './errors.js';
 import { authTimeMaxAgeFailure, isEpochSeconds } from './internal/auth-time.js';
+import { isCanonicalCompactJws } from './internal/compact-jws.js';
 import { isAllowedSigningAlgorithm } from './internal/signing-algorithms.js';
 import { JwksCache } from './jwks-cache.js';
 import type { IdTokenPayload, SdkError, VerifyIdTokenOptions, VerifyResult } from './types.js';
@@ -118,6 +119,7 @@ export async function verifyIdToken(
     let kid: string | undefined;
     let headerAlg: string | undefined;
     try {
+      if (!isCanonicalCompactJws(idToken)) return { ok: false, error: TOKEN_MALFORMED() };
       const header = decodeProtectedHeader(idToken);
       if (!isAllowedSigningAlgorithm(header.alg)) return { ok: false, error: TOKEN_INVALID_ALGORITHM() };
       headerAlg = header.alg;
