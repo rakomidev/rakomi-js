@@ -5,7 +5,8 @@ name: Dispatch release notes for un-released tags
 # — and that completion event has never once been observed to fire for a tag-only-triggered upstream
 # workflow across many real releases here (zero workflow_run-triggered runs recorded, for any workflow,
 # ever). Rather than depend on that unreliable completion event, this workflow polls on a short interval:
-# it lists recent successful Publish runs, finds the ones with no matching GitHub Release yet, and
+# it lists recent Publish runs that reached npm (successful runs, and red runs whose npm upload step
+# succeeded; release-notes.yml runs the post-publish checks again for those), finds the ones with no matching GitHub Release yet, and
 # explicitly dispatches Create GitHub Release for each — the same workflow_dispatch mechanism the manual
 # backfill procedure already used. workflow_dispatch (like repository_dispatch) is one of the two event
 # types GitHub explicitly exempts from the "GITHUB_TOKEN-triggered events do not start new workflow runs"
@@ -50,14 +51,46 @@ jobs:
       actions: write
 
     steps:
-      - name: Find recent successful Publish runs with no matching Release
+      # A Publish run counts when its upload to npm succeeded in any attempt: a successful run, or a
+      # failed, cancelled or timed-out run whose step "Publish the verified bytes to npm with provenance"
+      # concluded success (a re-run's own upload fails on the existing version, so every attempt is read).
+      # release-notes.yml then runs the post-publish checks again and alone decides whether a Release is
+      # created. A run that never uploaded published nothing and is ignored. One unreadable run is a
+      # warning and is read again on the next schedule; it never stops the other targets.
+      - name: Find recent Publish runs that reached npm with no matching Release
         id: targets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          command gh run list --workflow publish.yml --status success --limit 50 \
-            --json headBranch,createdAt > /tmp/publish-runs.json
+          command gh run list --workflow publish.yml --limit 50 \
+            --json databaseId,headBranch,createdAt,conclusion,attempt > /tmp/publish-runs-all.json
+          : > /tmp/uploaded-red-run-ids.txt
+          RED_RUNS=$(jq -r '.[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
+                            | "\(.databaseId) \(.headBranch) \(.conclusion) \(.attempt // 1)"' /tmp/publish-runs-all.json)
+          while read -r RUN_ID TAG CONCLUSION ATTEMPTS; do
+            [ -n "${RUN_ID:-}" ] || continue
+            UPLOADED=0
+            for ATTEMPT in $(seq 1 "$ATTEMPTS"); do
+              if ! COUNT=$(command gh run view "$RUN_ID" --attempt "$ATTEMPT" --json jobs \
+                --jq '[.jobs[].steps[] | select(.name == "Publish the verified bytes to npm with provenance" and .conclusion == "success")] | length'); then
+                echo "::warning::could not read attempt $ATTEMPT of Publish run $RUN_ID ($TAG); it is read again on the next schedule"
+                continue
+              fi
+              if [ "$COUNT" != "0" ]; then UPLOADED=1; fi
+            done
+            if [ "$UPLOADED" = "1" ]; then
+              if [ "$CONCLUSION" != "failure" ]; then
+                echo "::warning::Publish run $RUN_ID ($TAG) uploaded to npm and then ended $CONCLUSION; release-notes.yml runs the post-publish checks again"
+              fi
+              echo "Publish run $RUN_ID ($TAG, $CONCLUSION) uploaded to npm; release-notes.yml decides on its Release"
+              echo "$RUN_ID" >> /tmp/uploaded-red-run-ids.txt
+            fi
+          done <<<"$RED_RUNS"
+          jq --argjson uploaded "$(jq -R -s '[split("\n")[] | select(length > 0) | tonumber]' /tmp/uploaded-red-run-ids.txt)" '
+            [ .[] | select(.conclusion == "success" or (.databaseId as $id | $uploaded | any(. == $id)))
+                  | { headBranch, createdAt } ]
+          ' /tmp/publish-runs-all.json > /tmp/publish-runs.json
           command gh release list --limit 100 --json tagName --jq '.[].tagName' > /tmp/existing-tags.txt
           CUTOFF=$(date -u -d "-${WINDOW_HOURS} hours" +%s)
           jq -r --argjson cutoff "$CUTOFF" '
