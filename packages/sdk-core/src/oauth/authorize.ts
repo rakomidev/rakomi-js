@@ -3,6 +3,7 @@
  */
 
 import { assertRedirectUriShape } from './redirect-uri.js';
+import { canonicalResourceIndicator, RESOURCE_INDICATOR_REFUSAL } from './resource.js';
 
 /**
  * Optional OpenID Connect request parameters a sign-in can carry (OIDC Core §3.1.2.1).
@@ -88,6 +89,14 @@ export interface BuildAuthorizationUrlInput extends AuthenticationRequestOptions
    * an empty value throws {@link InvalidAuthorizationParameterError}.
    */
   nonce?: string;
+  /**
+   * Resource indicator (RFC 8707 §2): the API the access token is for. The token's `aud` is the exact
+   * string sent, so the builder sends the canonical form ({@link canonicalResourceIndicator}) and the
+   * token carries that. Anything {@link canonicalResourceIndicator} refuses (not an absolute `https`
+   * URI, or one with a fragment, query or user information) throws
+   * {@link InvalidAuthorizationParameterError}. Repeat it in the token request (`exchangeAuthCode`).
+   */
+  resource?: string;
   /** RFC 9396 Rich Authorization Requests (forward-compat). */
   authorizationDetails?: Record<string, unknown>;
   /**
@@ -160,7 +169,12 @@ export function buildAuthorizationUrl(input: BuildAuthorizationUrlInput): string
       throw new InvalidAuthorizationParameterError('nonce', 'requires the openid scope (it comes back in the ID token)');
     }
   }
+  const resource = input.resource === undefined ? undefined : canonicalResourceIndicator(input.resource);
+  if (input.resource !== undefined && resource === undefined) {
+    throw new InvalidAuthorizationParameterError('resource', RESOURCE_INDICATOR_REFUSAL);
+  }
   const typed: Record<string, string> = {};
+  if (resource !== undefined) typed.resource = resource;
   if (input.scope) typed.scope = input.scope;
   if (input.nonce !== undefined) typed.nonce = input.nonce;
   if (input.provider) typed.provider = input.provider;

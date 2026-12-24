@@ -68,3 +68,28 @@ export function pendingNonceFor(raw: string | null, state: string): string | 'in
   if (entryState !== state || typeof nonce !== 'string' || nonce.length === 0) return 'invalid';
   return nonce;
 }
+
+/** The stored form of the RFC 8707 `resource` (canonical) the sign-in whose `state` is `state` sent. */
+export function pendingResourceEntry(state: string, resource: string): string {
+  return JSON.stringify({ state, resource });
+}
+
+/**
+ * The `resource` the sign-in with `state` sent, or `'invalid'` when none can be read for it: no
+ * entry, an entry that is not JSON or names another sign-in's `state`, or an empty value. The caller
+ * asks only when the provider is configured with a resource, so every such sign-in stored one, and
+ * refuses an `'invalid'` sign-in rather than exchanging its code without the resource.
+ */
+export function pendingResourceFor(raw: string | null, state: string): string | 'invalid' {
+  if (raw === null) return 'invalid';
+  let entry: unknown;
+  try {
+    entry = JSON.parse(raw);
+  } catch {
+    return 'invalid';
+  }
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return 'invalid';
+  const { state: entryState, resource } = entry as { state?: unknown; resource?: unknown };
+  if (entryState !== state || typeof resource !== 'string' || resource.length === 0) return 'invalid';
+  return resource;
+}

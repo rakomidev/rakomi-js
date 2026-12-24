@@ -12,6 +12,7 @@ import type { OAuthTokenResponse } from '../types/auth.js';
 import type { AuthError } from '../types/auth-error.js';
 import { parseTokenEndpointError, unreadableRefreshResponseError } from './errors.js';
 import { browserOfflineBeforeSend, isRequestNeverSent } from './refresh-retry.js';
+import { canonicalResourceIndicator } from './resource.js';
 
 export interface ExchangeAuthCodeInput extends RequestBoundOptions {
   http: HttpClient;
@@ -20,6 +21,12 @@ export interface ExchangeAuthCodeInput extends RequestBoundOptions {
   codeVerifier: string;
   redirectUri: string;
   clientId: string;
+  /**
+   * The RFC 8707 `resource` the authorization request was given, repeated in the token request (§2.2) in
+   * its canonical form ({@link canonicalResourceIndicator}), the one `buildAuthorizationUrl` sent. A value
+   * it refuses returns `INVALID_CONFIG` (`resource_invalid`) and nothing is sent.
+   */
+  resource?: string;
   /**
  * Optional RFC 9449 DPoP proof attached as the `DPoP` request header
  * (opt-in at issuance).
@@ -69,6 +76,10 @@ export async function exchangeAuthCode(input: ExchangeAuthCodeInput): Promise<To
 }
 
 async function exchangeAuthCodeBounded(input: ExchangeAuthCodeInput, bound: RequestBound): Promise<TokenExchangeResult> {
+  const resource = input.resource === undefined ? undefined : canonicalResourceIndicator(input.resource);
+  if (input.resource !== undefined && resource === undefined) {
+    return { ok: false, error: { code: 'INVALID_CONFIG', message: 'resource_invalid' } };
+  }
   const body = new URLSearchParams({
     grant_type: 'authorization_code',
     code: input.code,
@@ -76,6 +87,7 @@ async function exchangeAuthCodeBounded(input: ExchangeAuthCodeInput, bound: Requ
     redirect_uri: input.redirectUri,
     client_id: input.clientId,
   });
+  if (resource !== undefined) body.set('resource', resource);
   if (bound.cancelledByCaller()) return { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message: 'request cancelled' } };
   let response: Response;
   try {

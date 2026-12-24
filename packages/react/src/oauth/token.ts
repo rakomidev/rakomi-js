@@ -51,6 +51,8 @@ export async function exchangeCode(options: {
   clientId: string;
   /** The `token_endpoint` of the issuer's discovery document. */
   tokenEndpoint: string;
+  /** The RFC 8707 `resource` the authorization request sent, repeated here (§2.2). */
+  resource?: string;
 }): Promise<TokenResult> {
   const body = new URLSearchParams({
     grant_type: 'authorization_code',
@@ -59,6 +61,7 @@ export async function exchangeCode(options: {
     client_id: options.clientId,
     code_verifier: options.codeVerifier,
   });
+  if (options.resource !== undefined) body.set('resource', options.resource);
 
   return tokenRequest(
     { url: options.tokenEndpoint, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body },

@@ -67,6 +67,7 @@ export const ERROR_CODES = {
   AUTH_REFRESH_SUPERSEDED_BY_ROTATION: 'auth/refresh_superseded_by_rotation',
   AUTH_REFRESH_OUTCOME_UNKNOWN: 'auth/refresh_outcome_unknown',
   OAUTH_TEMPORARILY_UNAVAILABLE: 'oauth/temporarily_unavailable',
+  OAUTH_UNSUPPORTED_TOKEN_TYPE: 'oauth/unsupported_token_type',
   JWKS_FETCH_FAILED: 'jwks/fetch_failed',
   JWKS_NO_MATCHING_KEY: 'jwks/no_matching_key',
   JWKS_INVALID_RESPONSE: 'jwks/invalid_response',
@@ -594,6 +595,18 @@ export const OAUTH_UNSUPPORTED_GRANT_TYPE = (detail?: string) =>
     'oauth/unsupported_grant_type',
     detail || 'The grant type is not supported',
     'Use grant_type=authorization_code or grant_type=refresh_token',
+  );
+
+/**
+ * RFC 7009 §2.2.1: the revocation endpoint cannot revoke this token. Rakomi answers so for a
+ * client's own access token that names no user session (`client_credentials`, an agent's token-exchange
+ * token): it stays valid until its `exp`.
+ */
+export const OAUTH_UNSUPPORTED_TOKEN_TYPE = (detail?: string) =>
+  createError(
+    'oauth/unsupported_token_type',
+    detail || 'The revocation endpoint cannot revoke this type of token',
+    'Nothing to retry: the token stays valid until it expires. Keep such tokens short-lived and discard them when done',
   );
 
 /**

@@ -108,6 +108,7 @@ export type { SignInSubmitResult, VerifyAccessTokenResult } from './internal/tok
 export type { SignOutOptions, SignOutResult } from './oauth/end-session.js';
 export type { SocialSignInOutcome, StartSocialSignInInput } from './oauth/social-auth.js';
 export { startSocialSignIn } from './oauth/social-auth.js';
+export { canonicalResourceIndicator } from '@rakomi/sdk-core';
 
 export type { UseOrganizationsResult } from './hooks/use-organizations.js';
 export { useOrganizations } from './hooks/use-organizations.js';

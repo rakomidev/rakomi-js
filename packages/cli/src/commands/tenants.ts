@@ -12,7 +12,9 @@ import {
 } from '../lease-client.js';
 import type { KeyStore, SessionStore } from '../session.js';
 import type { TenantConfigStore } from '../tenant-config.js';
+import { getTenantGeneralSettings, renameTenant } from '../tenant-settings-client.js';
 import { createTenant, listTenantMemberships, listTenants } from '../tenants-client.js';
+import { tenantAdminCall } from './oauth-clients.js';
 
 export interface TenantsCreateDeps extends HttpDeps {
   readonly session: SessionStore;
@@ -253,4 +255,57 @@ export async function runTenantsRelease(deps: TenantsReleaseDeps, args: TenantsR
     return;
   }
   deps.stdout.write(`Released ephemeral tenant ${args.tenantId} — deletion scheduled.\n`);
+}
+
+export interface TenantsRenameDeps extends HttpDeps {
+  readonly session: SessionStore;
+  readonly keys: KeyStore;
+  readonly json: boolean;
+  readonly dryRun: boolean;
+  readonly stdout: { write(s: string): void };
+}
+
+export interface TenantsRenameArgs {
+  readonly tenantId?: string;
+  readonly environment?: string;
+  readonly name?: string;
+}
+
+const RENAME_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
+
+/**
+ * `rakomi tenants rename --tenant <id> --env <environment> --name <name>` — with the session of
+ * `rakomi login --tenant-admin`, set a tenant's (project) name through `PATCH /v1/tenants/{id}/settings/general`.
+ * The name is tenant-wide; `--env` names the environment the request acts in, as for `oauth-clients`. Refused here
+ * before any request: a missing or non-UUID tenant id, a missing environment, an empty name, a name with control
+ * characters. The server's name screen judges the rest (`tenant/invalid_name`), and its explanation is printed as is.
+ * Every request reads the session afresh: a silent refresh on the read leaves the earlier access token stale.
+ */
+export async function runTenantsRename(deps: TenantsRenameDeps, args: TenantsRenameArgs): Promise<void> {
+  const usage = 'Usage: rakomi tenants rename --tenant <tenant-id> --env <environment> --name <name>';
+  if (!args.tenantId) throw new UsageError(`rakomi tenants rename: --tenant <tenant-id> is required.\n${usage}`);
+  if (!RENAME_UUID.test(args.tenantId)) throw new UsageError(`rakomi tenants rename: --tenant must be a tenant id (a UUID), got "${args.tenantId}".`);
+  const environment = args.environment?.trim();
+  if (!environment) {
+    throw new UsageError('rakomi tenants rename: --env <environment> is required (the slug of the tenant\'s environment, e.g. live).');
+  }
+  if (args.name === undefined) throw new UsageError(`rakomi tenants rename: --name <name> is required.\n${usage}`);
+  if (CONTROL_CHARS.test(args.name)) throw new UsageError('rakomi tenants rename: --name must not contain control characters (tabs, line breaks, escape sequences).');
+  const name = args.name.trim();
+  if (!name) throw new UsageError('rakomi tenants rename: --name must not be empty.');
+
+  if (deps.dryRun) {
+    deps.stdout.write(`Would rename tenant ${args.tenantId} to "${name}". No request sent (--dry-run).\n`);
+    return;
+  }
+
+  const before = await getTenantGeneralSettings(deps, tenantAdminCall(deps, args.tenantId, environment));
+  const after = await renameTenant(deps, tenantAdminCall(deps, args.tenantId, environment), name);
+
+  if (deps.json) {
+    deps.stdout.write(JSON.stringify({ id: after.id, slug: after.slug, name: after.name, previous_name: before.name }) + '\n');
+    return;
+  }
+  deps.stdout.write(`Renamed tenant ${after.slug} (${after.id}): "${before.name}" -> "${after.name}"\n`);
 }

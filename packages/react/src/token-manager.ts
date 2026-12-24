@@ -7,7 +7,7 @@
  * - Access token: in-memory only, NEVER persisted
  * - Refresh token: in configured storage adapter
  * - Token values NEVER logged
- * - Definitive auth errors (invalid_grant, a bare 401, …): clear immediately, ZERO retry
+ * - Definitive auth errors (invalid_grant, the API's session-ending codes): clear immediately, ZERO retry
  * - Transient errors (offline, 5xx, 429, 408): keep the session; retry 3x with jittered backoff
  *   (~2s, 8s, 30s), longer when the server sends Retry-After (capped). An exhausted budget
  *   surfaces a typed REFRESH_FAILED/'network' error and keeps the refresh token — never a sign-out
@@ -1248,6 +1248,7 @@ export class TokenManager {
    * restore) starts a fresh budget. Only a definitive rejection clears the session.
    */
   private scheduleRetry(error: AuthError): boolean {
+    if (error.code === 'CODE_EXCHANGE_FAILED') return this.holdForConfigError(toTransientError(error));
     const transient = toTransientError(error);
     this.lastRefreshError = transient;
 

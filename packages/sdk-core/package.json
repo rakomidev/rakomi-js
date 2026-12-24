@@ -1,6 +1,6 @@
 {
   "name": "@rakomi/sdk-core",
-  "version": "0.21.0",
+  "version": "0.22.0",
   "description": "Framework-agnostic core for the Rakomi authentication SDKs.",
   "keywords": [
     "rakomi",
@@ -98,7 +98,7 @@
     "sbom.cdx.json"
   ],
   "scripts": {
-    "build": "NODE_OPTIONS=--max-old-space-size=4096 tsup",
+    "build": "NODE_OPTIONS=--max-old-space-size=4096 tsup && node ../../scripts/stable-declaration-names.mjs dist",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.typetest.json",
     "lint": "eslint src/ test/ --max-warnings=0",
     "test": "node ../../scripts/assert-not-story-agent-worktree.mjs test && node ../../scripts/ci/vitest-fork-crash-retry.mjs --results ./test-results.json -- vitest run"

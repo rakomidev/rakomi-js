@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-import { CliError, fetchAttestations, guard, loadIdentity, OIDC, parseArgs, report } from './lib/cli-common.mjs'
-import { decodeInTotoStatement, scrubPredicate, selectAttestation, SLSA_PROVENANCE_V1 } from './lib/sdk-provenance-checks.mjs'
+import { CliError, fetchAttestations, guardPostPublish, loadIdentity, OIDC, parseArgs, report } from './lib/cli-common.mjs'
+import { scrubPredicate, usableSlsaStatement } from './lib/sdk-provenance-checks.mjs'
 import { loadDenylist, scanText } from './lib/sdk-public-denylist.mjs'
 
 const LABEL = 'provenance-predicate'
-guard(LABEL, () => {
+guardPostPublish(LABEL, () => {
   const { package: pkg, version } = parseArgs(process.argv.slice(2))
   if (!pkg) throw new CliError('missing --package <name>')
-  const resp = fetchAttestations(pkg, version || 'latest')
-  const statement = decodeInTotoStatement(selectAttestation(resp, SLSA_PROVENANCE_V1))
+  const resp = fetchAttestations(pkg, version || 'latest', { extract: usableSlsaStatement })
+  const statement = usableSlsaStatement(resp)
   const predicate = statement && statement.predicate ? statement.predicate : statement
   const compiled = loadDenylist()
   const denylistMatch = (text) => {

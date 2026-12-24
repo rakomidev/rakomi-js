@@ -11,10 +11,12 @@
  * RakomiClient config. Browser/edge runtimes that cannot keep a secret MUST
  * use the device-grant flow instead.
  */
+import { OAUTH_INVALID_REQUEST } from './errors.js';
 import { clientBasicAuthorization } from './internal/client-basic-auth.js';
 import { resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
 import { extractRequestId } from './internal/request-id.js';
 import { ISSUER_REQUEST_TIMEOUT_MS, requestSignal } from './internal/request-timeout.js';
+import { appendResources, resourceValues } from './internal/resource-indicator.js';
 import { CIBA_GRANT_TYPE } from './internal/shared-constants.js';
 import type { SdkError, VerifyResult } from './types.js';
 
@@ -29,6 +31,13 @@ export interface CibaInitiateOptions {
   requestedExpiry?: number;
   /** Optional IETF BCP 47 locale tag (e.g. `pl-PL`). */
   locale?: string;
+  /**
+   * RFC 8707 resource indicator: the API the token is for, or a list of them (each is sent as its own
+   * `resource` parameter, in its canonical form). A value `canonicalResourceIndicator` refuses, or an
+   * empty list, is refused with `oauth/invalid_request` before anything is sent. Rakomi issues a token
+   * for one resource: a request that names more than one is refused by the server.
+   */
+  resource?: string | readonly string[];
 }
 
 export interface CibaInitiateResponse {
@@ -140,6 +149,10 @@ export async function initiateCiba(
   if (options.locale !== undefined) {
     params.set('binding_message_locale', options.locale);
   }
+
+  const resources = resourceValues(options.resource);
+  if ('refusal' in resources) return { ok: false, error: OAUTH_INVALID_REQUEST(resources.refusal) };
+  appendResources(params, resources.values);
 
   const endpoint = await resolveIssuerEndpoint(ctx.issuer, ctx.baseUrl, 'backchannel_authentication_endpoint');
   if (!endpoint.ok) return endpoint;

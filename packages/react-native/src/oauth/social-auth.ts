@@ -81,6 +81,17 @@ export interface StartSocialSignInInput {
    */
   scope?: string;
   /**
+   * RFC 8707 resource indicator: the API the access token is for, an absolute `https` URI without a
+   * fragment, query or user information, in printable ASCII, at most 2048 bytes (an IDN host is sent
+   * in its `xn--` form). The token's `aud` is the exact string sent, so the sign-in sends the
+   * canonical form (lower-case host, port 443 and one trailing slash dropped, dot-segments removed)
+   * on the authorization request and repeats it in the code exchange; set `<RakomiProvider audience>`
+   * to that canonical form (`canonicalResourceIndicator` of `@rakomi/sdk-core` returns it). Anything
+   * else, and what is not supported yet (an IP address as host, a path character outside RFC 3986
+   * `pchar`), fails the sign-in with `INVALID_CONFIG` before the browser opens.
+   */
+  resource?: string;
+  /**
    * Authentication Context Class References to request (`acr_values`), e.g. `['aal2']` to ask
    * for a second factor. An array is sent space-separated; empty values are not sent.
    */
@@ -300,6 +311,7 @@ export async function startSocialSignIn(input: StartSocialSignInInput): Promise<
     codeVerifier,
     redirectUri: input.redirectUri,
     clientId: input.clientId,
+    ...(input.resource !== undefined ? { resource: input.resource } : {}),
     ...(dpopProof !== undefined ? { dpopProof } : {}),
   });
   if (!exchange.ok) {
@@ -417,6 +429,7 @@ function authorizationUrlInput(
     acrValues: input.acrValues,
     prompt: input.prompt,
     maxAge: input.maxAge,
+    ...(input.resource !== undefined ? { resource: input.resource } : {}),
   };
 }
 

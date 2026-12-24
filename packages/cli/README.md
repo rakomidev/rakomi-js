@@ -80,6 +80,10 @@ token), sends a real invitation e-mail, and is refused under `--ci` — see
 | `tenants create <name>` | create a tenant (`--owner me\|<email>`, `--slug <slug>`) |
 | `tenants list` | list tenants you provisioned |
 | `tenants memberships` | list tenants you're a verified member of |
+| `tenants rename` | rename a tenant you own (`--tenant <tenant-id>`, `--env <environment>`, `--name <name>`; needs `login --tenant-admin`); prints the old and the new name |
+| `oauth-clients create-bot-principal` | create a confidential `client_credentials` client and mark it as a bot-challenge principal (`--tenant <tenant-id>`, `--env <environment>`, `--name <name>`; needs `login --tenant-admin`); the secret goes to standard output only, and only into a pipe (never a terminal or a file) — pipe it into your secret manager, with `set -o pipefail` |
+| `oauth-clients mark-bot-principal <id>` | mark an existing client (its record id) as a bot-challenge principal (`--tenant`, `--env`) |
+| `oauth-clients list` | list the OAuth clients of a tenant's environment (`--tenant`, `--env`; `--json`); no secrets |
 
 ## Global options
 
@@ -91,7 +95,8 @@ token), sends a real invitation e-mail, and is refused under `--ci` — see
 | `--no-browser` | use the device-code flow instead of opening a browser |
 | `--no-keychain` | store the session in a `0600` file instead of the OS keychain |
 | `--tenant-id <uuid>` | (`login`) the tenant to sign in against, if `RAKOMI_PLATFORM_TENANT_ID` isn't set for you |
-| `--tenant <tenant-id>` | override the active tenant for a single command (`whoami` today) |
+| `--tenant <tenant-id>` | override the active tenant for a single command (`whoami`; for `oauth-clients` and `tenants rename`, the tenant to act in) |
+| `--env <environment>` | (`oauth-clients`, `tenants rename`) required — the slug of the tenant's environment to act in |
 | `--client <name>` | (`connect`) one of the known MCP clients (`connect --help` prints the current list) — required when more than one applies |
 | `--client <client-id>` | (`login`) sign in with this OAuth client (or set `RAKOMI_CLIENT_ID`) |
 | `--issuer <url>` | (`login`) the issuer of that client when it is not the API URL's own, e.g. a tenant's (or set `RAKOMI_ISSUER`); its RFC 8414 metadata names the endpoints and the `iss` the sign-in must carry |
@@ -112,6 +117,14 @@ token), sends a real invitation e-mail, and is refused under `--ci` — see
   `~/.config/rakomi/session.json` (or `RAKOMI_CONFIG_DIR` if set) and prints a one-line notice the
   first time it does. An existing `0600` file from an older install is imported into the keychain
   automatically, then removed. `rakomi logout` clears whichever backend is in use.
+- **A `0600` file protects on macOS and Linux only.** On Windows the file mode has no effect, so the
+  fallback file is readable under the normal access rules of your user profile; use the keychain
+  backend there. A Windows file-permission lock for the fallback is not supported yet.
+- **The key your tokens are bound to is stored, not hardware-protected.** The CLI binds its tokens
+  to a key pair generated on this machine. The private key is kept in the same store as your session
+  (the OS keychain, or the `0600` file when no keychain is used) and is never printed or logged. A
+  key that cannot be exported at all (Secure Enclave, TPM) is not supported yet: Node.js has no
+  built-in access to one and the CLI ships with no native modules.
 - **The access token is never printed, logged, or included in `--json` output.**
 - **No telemetry.** The CLI collects nothing and phones home about nothing beyond the Rakomi API
   calls a command actually needs to make.

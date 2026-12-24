@@ -55,6 +55,7 @@ export type { MachineAction, MachineSnapshot } from './auth-machine.js';
 export { INITIAL_SNAPSHOT, isSignedIn, reduce, shouldRefresh } from './auth-machine.js';
 export type { BotChallengeAction, BotChallengeOptions, BotChallengeTokenProvider } from './bot-challenge.js';
 export { botChallengeError, resolveBotChallengeToken } from './bot-challenge.js';
+export { isCanonicalCompactJws } from './compact-jws.js';
 export { EventLog } from './event-log.js';
 export type { Locale, TranslationFn, TranslationKey, Translations } from './i18n.js';
 export { createTranslator, selectPluralForm } from './i18n.js';
@@ -203,6 +204,8 @@ export {
   InvalidAuthorizationParameterError,
   RESERVED_AUTHORIZATION_PARAMETERS,
 } from './oauth/authorize.js';
+export type { BuildEndSessionUrlInput } from './oauth/end-session.js';
+export { buildEndSessionUrl } from './oauth/end-session.js';
 export { networkError, parseOAuthCallbackError, parseTokenEndpointError, refreshOutcomeUnknownError, unreadableRefreshResponseError } from './oauth/errors.js';
 export { discoveryOriginFor } from './oauth/issuer.js';
 export type { IssuerJwksUriResolver, IssuerJwksUriResolverOptions } from './oauth/issuer-jwks.js';
@@ -235,6 +238,7 @@ export {
   refreshRetryOnceTriggerOf,
   refreshWithOneImmediateRetry,
 } from './oauth/refresh-retry.js';
+export { canonicalResourceIndicator, MAX_RESOURCE_INDICATOR_LENGTH, RESOURCE_INDICATOR_REFUSAL } from './oauth/resource.js';
 export { consumeState, type IssuedState, issueState, timingSafeStringEqual } from './oauth/state.js';
 export type { ExchangeAuthCodeInput, TokenExchangeResult } from './oauth/token-exchange.js';
 export { exchangeAuthCode, refreshAccessToken, refreshErrorCodeOf } from './oauth/token-exchange.js';

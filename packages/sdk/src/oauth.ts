@@ -22,11 +22,12 @@ import {
   OAUTH_NETWORK_ERROR,
   OAUTH_TEMPORARILY_UNAVAILABLE,
   OAUTH_UNSUPPORTED_GRANT_TYPE,
+  OAUTH_UNSUPPORTED_TOKEN_TYPE,
   parseRetryAfterSeconds,
   RakomiError,
 } from './errors.js';
 import { isEpochSeconds } from './internal/auth-time.js';
-import { resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
+import { type DiscoveryRequestOptions, resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
 import { redirectUriShapeError } from './internal/redirect-uri.js';
 import { isRefreshRetryOnceStatus, isRequestNeverSent, refreshWithOneImmediateRetry } from './internal/refresh-retry-once.js';
 import {
@@ -35,12 +36,16 @@ import {
   requestSignal,
   requestTimeoutMs,
 } from './internal/request-timeout.js';
+import { appendResources, resourceValues } from './internal/resource-indicator.js';
 import type {
   AgentTokenRefreshOptions,
   AgentTokenRefreshResult,
   AuthorizeUrlOptions,
+  ClientCredentialsOptions,
+  EndSessionUrlOptions,
   OAuthExchangeOptions,
   OAuthRefreshOptions,
+  OAuthRevokeOptions,
   OAuthRotateOptions,
   OAuthTokenResponse,
   PkceChallenge,
@@ -156,7 +161,8 @@ export function generateState(): string {
  * OAuth client can register (https; http only on a loopback host; a reverse-DNS private-use
  * scheme; no fragment, no wildcard), when `authorizationEndpoint` has a fragment (RFC 6749 §3.1),
  * when `maxAge` is not a non-negative integer, when `nonce` is empty or sent without the `openid`
- * scope, when `resource` is not an absolute URI without a fragment, and when `prompt` contains `none` together with
+ * scope, when `resource` (one value or a list) is empty or has a value `canonicalResourceIndicator`
+ * refuses, and when `prompt` contains `none` together with
  * another value or with `offlineAccess` (which adds `consent`): OpenID Connect Core §3.1.2.1
  * makes `none` with any other value an error.
  */
@@ -221,12 +227,48 @@ export function buildAuthorizeUrl(options: AuthorizeUrlOptions): string {
     }
     url.searchParams.set('nonce', options.nonce);
   }
-  if (options.resource !== undefined) {
-    if (!isAbsoluteUriWithoutFragment(options.resource)) {
-      throw new RakomiError(OAUTH_INVALID_REQUEST('resource must be an absolute URI without a fragment (RFC 8707 §2)'));
-    }
-    url.searchParams.set('resource', options.resource);
+  const resources = resourceValues(options.resource);
+  if ('refusal' in resources) throw new RakomiError(OAUTH_INVALID_REQUEST(resources.refusal));
+  appendResources(url.searchParams, resources.values);
+  return url.toString();
+}
+
+/**
+ * The logout URL of OpenID Connect RP-Initiated Logout 1.0 §2: `client_id` always, `id_token_hint`,
+ * `post_logout_redirect_uri` and `state` when set; the endpoint's own query is kept. Throws
+ * `oauth/invalid_request` for an endpoint that is not an absolute `https` URL (`http` only on a loopback
+ * host) or has a fragment, an empty `clientId` or `idTokenHint`, a `postLogoutRedirectUri` that is not an
+ * absolute URL without a fragment, and a `state` without a `postLogoutRedirectUri`.
+ *
+ * The URL carries the ID token as `id_token_hint`: do not log it, do not send it in a header or to an
+ * analytics tool, and answer the page that redirects to it with `Referrer-Policy: no-referrer` (or
+ * `same-origin`) so the next page does not receive it.
+ */
+export function buildEndSessionUrl(options: EndSessionUrlOptions): string {
+  const fail = (detail: string): never => {
+    throw new RakomiError(OAUTH_INVALID_REQUEST(detail));
+  };
+  if (!isAbsoluteUriWithoutFragment(options.endSessionEndpoint)) fail('endSessionEndpoint must be an absolute URL without a fragment');
+  const url = new URL(options.endSessionEndpoint);
+  const loopback = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]';
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) {
+    fail('endSessionEndpoint must be https (http only on a loopback host)');
   }
+  if (typeof options.clientId !== 'string' || options.clientId === '') fail('clientId must not be empty');
+  if (options.idTokenHint !== undefined && (typeof options.idTokenHint !== 'string' || options.idTokenHint === '')) {
+    fail('idTokenHint must not be empty');
+  }
+  if (options.postLogoutRedirectUri !== undefined) {
+    if (!isAbsoluteUriWithoutFragment(options.postLogoutRedirectUri)) {
+      fail('postLogoutRedirectUri must be an absolute URI without a fragment');
+    }
+  } else if (options.state !== undefined) {
+    fail('state needs a postLogoutRedirectUri');
+  }
+  if (options.idTokenHint !== undefined) url.searchParams.set('id_token_hint', options.idTokenHint);
+  url.searchParams.set('client_id', options.clientId);
+  if (options.postLogoutRedirectUri !== undefined) url.searchParams.set('post_logout_redirect_uri', options.postLogoutRedirectUri);
+  if (options.state !== undefined) url.searchParams.set('state', options.state);
   return url.toString();
 }
 
@@ -277,9 +319,11 @@ export async function exchangeCode(
     const idTokenCheck = idTokenCheckOf(options, clientId);
 
     const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
-    const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint');
+    const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint', discoveryRequestOf(options));
     if (!tokenEndpoint.ok) return tokenEndpoint;
     const issuer = options.issuer!;
+    const resources = resourceValues(options.resource);
+    if ('refusal' in resources) throw new RakomiError(OAUTH_INVALID_REQUEST(resources.refusal));
     const transport = transportOf(options, ISSUER_REQUEST_TIMEOUT_MS);
     const params: Record<string, string> = {
       grant_type: 'authorization_code',
@@ -292,6 +336,7 @@ export async function exchangeCode(
       params.client_secret = clientSecret;
     }
     const body = new URLSearchParams(params);
+    appendResources(body, resources.values);
 
     const session = options.dpop;
     let dpopProof: string | undefined;
@@ -461,6 +506,131 @@ export async function rotateRefreshKey(
   }
 }
 
+/** An access token is reused until this long before it ends (or half its life, for a shorter one). */
+const CLIENT_CREDENTIALS_EXPIRY_MARGIN_MS = 30_000;
+/** Cached tokens kept at most; the oldest entry goes first. */
+const CLIENT_CREDENTIALS_CACHE_MAX_ENTRIES = 256;
+
+interface CachedClientCredentialsToken {
+  token: OAuthTokenResponse;
+  /** `Date.now()` at which the token stops being served from the cache. */
+  reuseUntil: number;
+  /** `Date.now()` at which the token itself ends. */
+  expiresAt: number;
+}
+
+const clientCredentialsCache = new Map<string, CachedClientCredentialsToken>();
+const clientCredentialsInFlight = new Map<string, Promise<VerifyResult<OAuthTokenResponse>>>();
+
+function clientCredentialsKey(
+  baseUrl: string,
+  issuer: string,
+  clientId: string,
+  clientSecret: string,
+  scope: string,
+  resources: readonly string[],
+): string {
+  const secretDigest = createHash('sha256').update(clientSecret).digest('hex');
+  return JSON.stringify([baseUrl, issuer, clientId, secretDigest, scope, resources]);
+}
+
+/**
+ * Request an access token for the client itself (RFC 6749 §4.4 `client_credentials`; no user, no
+ * refresh token), authenticating with `clientId` and `clientSecret` in the request body, like
+ * {@link exchangeCode}. Server-side only.
+ *
+ * The token is cached per client, scope and `resource`, and served from the cache until 30 seconds
+ * (or half of its life, for a token that lives less than a minute) before it ends; then the next
+ * call asks for a new one. Concurrent calls for the same key share one request. A failed request is
+ * never cached: the next call sends a new one. The first caller's `signal`, `timeoutMs` and `fetch`
+ * govern a shared request. `expires_in` of a cached token is the time it has left.
+ *
+ * The request has a time limit (`timeoutMs`, default 10 000) and never throws: a failure is
+ * `{ ok: false }` with `oauth/network_error` for a timeout or a transport failure.
+ */
+export async function clientCredentials(options: ClientCredentialsOptions): Promise<VerifyResult<OAuthTokenResponse>> {
+  try {
+    if (!options.clientId) throw new RakomiError(OAUTH_MISSING_CLIENT_ID());
+    if (!options.clientSecret) throw new RakomiError(OAUTH_MISSING_CLIENT_SECRET());
+    const clientId = options.clientId;
+    const clientSecret = options.clientSecret;
+    const resources = resourceValues(options.resource);
+    if ('refusal' in resources) throw new RakomiError(OAUTH_INVALID_REQUEST(resources.refusal));
+    const scope = (Array.isArray(options.scope) ? options.scope.join(' ') : (options.scope ?? '')).trim();
+    const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
+    const key = clientCredentialsKey(baseUrl, options.issuer ?? '', clientId, clientSecret, scope, resources.values);
+
+    const now = Date.now();
+    const cached = clientCredentialsCache.get(key);
+    if (cached !== undefined) {
+      if (now < cached.reuseUntil) {
+        return { ok: true, data: { ...cached.token, expires_in: Math.max(1, Math.floor((cached.expiresAt - now) / 1000)) } };
+      }
+      clientCredentialsCache.delete(key);
+    }
+    const shared = clientCredentialsInFlight.get(key);
+    if (shared !== undefined) return await shared;
+
+    const request = requestClientCredentials(options, clientId, clientSecret, scope, resources.values, baseUrl, key);
+    clientCredentialsInFlight.set(key, request);
+    try {
+      return await request;
+    } finally {
+      clientCredentialsInFlight.delete(key);
+    }
+  } catch (err) {
+    if (err instanceof RakomiError) {
+      return { ok: false, error: { code: err.code, message: err.message, suggestion: err.suggestion, docs_url: err.docs_url } };
+    }
+    const detail = err instanceof Error ? err.message : 'Unknown error';
+    return { ok: false, error: OAUTH_NETWORK_ERROR(detail) };
+  }
+}
+
+async function requestClientCredentials(
+  options: ClientCredentialsOptions,
+  clientId: string,
+  clientSecret: string,
+  scope: string,
+  resources: readonly string[],
+  baseUrl: string,
+  key: string,
+): Promise<VerifyResult<OAuthTokenResponse>> {
+  try {
+    const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint', discoveryRequestOf(options));
+    if (!tokenEndpoint.ok) return tokenEndpoint;
+    const issuer = options.issuer!;
+    const transport = transportOf(options, ISSUER_REQUEST_TIMEOUT_MS);
+    const body = new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: clientId,
+      client_secret: clientSecret,
+    });
+    if (scope.length > 0) body.set('scope', scope);
+    appendResources(body, resources);
+
+    const sentAt = Date.now();
+    const outcome = await tokenRequest(transport, tokenEndpoint.data, body);
+    endUnusableAnswer(issuer, baseUrl, outcome, clientId, clientSecret, transport.fetch);
+    if (outcome.result.ok) {
+      const token = outcome.result.data;
+      const lifeMs = token.expires_in * 1000;
+      const margin = Math.min(CLIENT_CREDENTIALS_EXPIRY_MARGIN_MS, lifeMs / 2);
+      if (clientCredentialsCache.size >= CLIENT_CREDENTIALS_CACHE_MAX_ENTRIES) {
+        const oldest = clientCredentialsCache.keys().next();
+        if (!oldest.done) clientCredentialsCache.delete(oldest.value);
+      }
+      clientCredentialsCache.set(key, { token, reuseUntil: sentAt + lifeMs - margin, expiresAt: sentAt + lifeMs });
+    }
+    return outcome.result;
+  } catch (err) {
+    if (err instanceof RakomiError) {
+      return { ok: false, error: { code: err.code, message: err.message, suggestion: err.suggestion, docs_url: err.docs_url } };
+    }
+    return { ok: false, error: OAUTH_NETWORK_ERROR(err instanceof Error ? err.message : 'Unknown error') };
+  }
+}
+
 /**
  * Run the rotation ceremony INSIDE the session's single-flight latch. Builds both
  * proofs (call-scoped incoming prover), sends the dual-header request, does the
@@ -472,7 +642,7 @@ async function executeRotation(
   session: DpopSession,
 ): Promise<VerifyResult<RotationTokenResponse>> {
   const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
-  const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint');
+  const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint', discoveryRequestOf(options));
   if (!tokenEndpoint.ok) return tokenEndpoint;
   const issuer = options.issuer!;
   const transport = transportOf(options, REFRESH_REQUEST_TIMEOUT_MS, REFRESH_REQUEST_TIMEOUT_MS);
@@ -621,11 +791,13 @@ async function executeRefreshOnce(
   options: OAuthRefreshOptions,
 ): Promise<VerifyResult<OAuthTokenResponse>> {
   const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
-  const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint');
+  const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint', discoveryRequestOf(options));
   if (!tokenEndpoint.ok) return tokenEndpoint;
   const issuer = options.issuer!;
   const transport = transportOf(options, REFRESH_REQUEST_TIMEOUT_MS, REFRESH_REQUEST_TIMEOUT_MS);
   const session = options.dpop;
+  const resources = resourceValues(options.resource);
+  if ('refusal' in resources) return { ok: false, error: OAUTH_INVALID_REQUEST(resources.refusal) };
   const params: Record<string, string> = {
     grant_type: 'refresh_token',
     refresh_token: options.refreshToken,
@@ -639,6 +811,7 @@ async function executeRefreshOnce(
     if (scope.length > 0) params.scope = scope;
   }
   const body = new URLSearchParams(params);
+  appendResources(body, resources.values);
 
   const attachProof = session?.isBound === true;
   if (!attachProof) {
@@ -747,9 +920,14 @@ async function revokeAtIssuer(
   tokens: { refresh_token?: string; access_token?: string },
   clientId: string,
   clientSecret?: string,
-  fetchImpl: typeof globalThis.fetch = fetch,
+  fetchImpl?: typeof globalThis.fetch,
 ): Promise<void> {
-  const resolved = await resolveIssuerEndpoint(issuer, baseUrl, 'revocation_endpoint');
+  const resolved = await resolveIssuerEndpoint(
+    issuer,
+    baseUrl,
+    'revocation_endpoint',
+    fetchImpl !== undefined ? { fetch: fetchImpl } : {},
+  );
   if (!resolved.ok) return;
   const endpoint = resolved.data;
   for (const [token, hint] of [
@@ -757,20 +935,136 @@ async function revokeAtIssuer(
     [tokens.access_token, 'access_token'],
   ] as const) {
     if (typeof token !== 'string' || token.length === 0) continue;
-    const params: Record<string, string> = { token, token_type_hint: hint, client_id: clientId };
-    if (clientSecret) params.client_secret = clientSecret;
+    await revocationRequest(
+      { timeoutMs: REFUSED_SIGN_IN_REVOKE_TIMEOUT_MS, ...(fetchImpl !== undefined ? { fetch: fetchImpl } : {}) },
+      endpoint,
+      revocationBody(token, hint, clientId, clientSecret),
+    );
+  }
+}
+
+/** The RFC 7009 §2.1 form body, with the client's authentication in it (RFC 6749 §2.3.1; a public client: `client_id` only). */
+function revocationBody(
+  token: string,
+  hint: 'refresh_token' | 'access_token',
+  clientId: string,
+  clientSecret: string | undefined,
+): URLSearchParams {
+  const params: Record<string, string> = { token, token_type_hint: hint, client_id: clientId };
+  if (clientSecret) params.client_secret = clientSecret;
+  return new URLSearchParams(params);
+}
+
+/**
+ * One RFC 7009 request: any 2xx is success (RFC 7009 §2.2: an unknown or already revoked token too);
+ * 5xx, 429, 408 `oauth/temporarily_unavailable`; an RFC 6749 §5.2 error `oauth/invalid_client`,
+ * `oauth/unsupported_token_type` or `oauth/invalid_request`; no answer `oauth/network_error`. Never rejects.
+ */
+async function revocationRequest(
+  transport: TokenTransport,
+  endpoint: string,
+  body: URLSearchParams,
+): Promise<VerifyResult<void>> {
+  const control = requestSignal(transport.signal, transport.timeoutMs);
+  if (control.cancelledByCaller()) {
+    return { ok: false, error: OAUTH_NETWORK_ERROR('The request was cancelled by the caller') };
+  }
+  const noAnswer = (err: unknown): VerifyResult<void> => ({
+    ok: false,
+    error: OAUTH_NETWORK_ERROR(
+      control.cancelledByCaller()
+        ? 'The request was cancelled by the caller'
+        : control.timedOut()
+          ? `The revocation endpoint did not answer within ${control.timeoutMs} ms`
+          : err instanceof Error
+            ? err.message
+            : 'Network error',
+    ),
+  });
+  let response: Response;
+  try {
+    response = await (transport.fetch ?? fetch)(endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+      signal: control.signal,
+    });
+  } catch (err) {
+    return noAnswer(err);
+  }
+  if (response.ok) {
     try {
-      const response = await fetchImpl(endpoint, {
-        method: 'POST',
-        redirect: 'error',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams(params),
-        signal: AbortSignal.timeout(REFUSED_SIGN_IN_REVOKE_TIMEOUT_MS),
-      });
       await response.body?.cancel();
     } catch {
     }
+    return { ok: true, data: undefined };
   }
+  let json: unknown;
+  try {
+    json = await response.json();
+  } catch (err) {
+    if (control.signal.aborted) return noAnswer(err);
+    json = undefined;
+  }
+  const errorBody = typeof json === 'object' && json !== null ? (json as Record<string, unknown>) : {};
+  const errorCode = typeof errorBody.error === 'string' ? errorBody.error : undefined;
+  const detail = typeof errorBody.error_description === 'string' ? errorBody.error_description : undefined;
+  if (isTransientHttpStatus(response.status)) {
+    return {
+      ok: false,
+      error: OAUTH_TEMPORARILY_UNAVAILABLE(
+        response.status,
+        parseRetryAfterSeconds(response.headers.get('Retry-After')),
+        detail ?? `The revocation endpoint is temporarily unavailable (HTTP ${response.status})`,
+      ),
+    };
+  }
+  const factory =
+    errorCode === 'invalid_client' || (errorCode === undefined && response.status === 401)
+      ? OAUTH_INVALID_CLIENT
+      : errorCode === 'unsupported_token_type'
+        ? OAUTH_UNSUPPORTED_TOKEN_TYPE
+        : undefined;
+  const error = factory
+    ? factory(detail)
+    : OAUTH_INVALID_REQUEST(detail ?? `Revocation endpoint error: ${errorCode ?? `HTTP ${response.status}`}`);
+  return { ok: false, error: { ...error, status: response.status } };
+}
+
+/**
+ * Revoke one token (RFC 7009) at the `revocation_endpoint` of the issuer's discovery document,
+ * read and trusted as for {@link exchangeCode} (`issuer` is required; the endpoint must be on the
+ * origin the document was read from). The client authenticates in the request body: `client_id`,
+ * and `client_secret` for a confidential client (RFC 6749 §2.3.1). Never throws.
+ *
+ * `ok: true` when the server answered 2xx: the token is revoked, or it was unknown, expired or
+ * already revoked (RFC 7009 §2.2 does not tell them apart), so there is nothing to retry. Revoking a
+ * refresh token ends its session. Errors: `oauth/unsupported_token_type` (a client's own access token
+ * with no user session; it stays valid until its `exp`), `oauth/invalid_client`,
+ * `oauth/invalid_request`, `oauth/temporarily_unavailable` (retry with backoff),
+ * `oauth/network_error` (no answer within `timeoutMs`, default 10 000, or cancelled by `signal`),
+ * and the discovery errors of {@link resolveRevocationEndpoint} (nothing sent):
+ * `config/missing_issuer`, `oauth/discovery_unavailable`, `oauth/discovery_untrusted`,
+ * `oauth/endpoint_missing`.
+ */
+export async function revokeToken(options: OAuthRevokeOptions): Promise<VerifyResult<void>> {
+  if (!options.clientId) return { ok: false, error: OAUTH_MISSING_CLIENT_ID() };
+  if (typeof options.token !== 'string' || options.token.length === 0) {
+    return { ok: false, error: OAUTH_INVALID_REQUEST('token is required') };
+  }
+  const hint = options.tokenTypeHint ?? 'refresh_token';
+  if (hint !== 'refresh_token' && hint !== 'access_token') {
+    return { ok: false, error: OAUTH_INVALID_REQUEST("tokenTypeHint must be 'refresh_token' or 'access_token'") };
+  }
+  const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
+  const endpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'revocation_endpoint', discoveryRequestOf(options));
+  if (!endpoint.ok) return endpoint;
+  return revocationRequest(
+    transportOf(options, ISSUER_REQUEST_TIMEOUT_MS),
+    endpoint.data,
+    revocationBody(options.token, hint, options.clientId, options.clientSecret),
+  );
 }
 
 /**
@@ -906,6 +1200,17 @@ const TRANSPORT_FAILURES = new WeakSet<object>();
  * the send is a plain `oauth/network_error` and sends nothing.
  */
 const CANCELLED_AFTER_SEND = new WeakSet<object>();
+
+/**
+ * The caller's signal also cancels the discovery read before the request, and the caller's `fetch` sends
+ * it (its time limit stays the discovery default).
+ */
+function discoveryRequestOf(options: TokenEndpointRequestOptions): DiscoveryRequestOptions {
+  return {
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
+  };
+}
 
 /** How one token-endpoint request is sent: its time limit, the caller's signal, the `fetch` to use. */
 interface TokenTransport {

@@ -766,7 +766,9 @@ export interface MiddlewareDpopOptions {
  * Replay hook for DPoP proofs. Called once per proof that passed every other check. Return
  * `true` if this `jti` has NOT been seen before for this `jkt` (and record it until
  * `expiresAt`, unix seconds); return `false` to reject the request as a replay. A throw or a
- * rejected promise rejects the request (`replay_check_unavailable`).
+ * rejected promise is your store being unavailable, not a verdict on the proof: verification fails with
+ * `token/invalid_dpop_proof` and reason `replay_check_unavailable`, and `middleware()` answers `503` with
+ * `Retry-After` and no `WWW-Authenticate` challenge, so the client keeps its token and DPoP key and retries.
  * The `jti` is client-chosen text of 16 to 128 characters with no character-set rule (RFC 9449
  * §4.2): treat it as an opaque key, or store a hash of it.
  */
@@ -895,11 +897,18 @@ export interface AuthorizeUrlOptions {
    */
   nonce?: string;
   /**
-   * RFC 8707 resource indicator: the absolute URI of the API the access token is for. Without it the
-   * token is for the default audience. A value that is not an absolute URI, or that has a fragment,
-   * throws `oauth/invalid_request`.
+   * RFC 8707 resource indicator: the API the access token is for, or a list of them (each is sent as
+   * its own `resource` parameter, in its canonical form). Without it the token is for the default
+   * audience. The token's `aud` is the exact string sent, so the SDK sends the canonical form
+   * (lower-case host, port 443 and trailing slashes dropped, dot-segments removed) and the token
+   * carries that. `verifyToken()` takes the canonical form as `audience`, not the raw value: get it
+   * from `canonicalResourceIndicator(resource)`. A value that is not an absolute `https` URI without a
+   * fragment, query or user information, one with a character outside printable ASCII or over 2048
+   * bytes (an IDN host is sent in its `xn--` form), one these SDKs cannot yet canonicalize exactly, or
+   * an empty list, throws `oauth/invalid_request`. Send the same value to `exchangeCode`. Rakomi issues
+   * a token for one resource: a request that names more than one is refused by the server.
    */
-  resource?: string;
+  resource?: string | readonly string[];
 }
 
 /** Token response from OAuth token endpoint. */
@@ -994,6 +1003,40 @@ export interface OAuthExchangeOptions extends TokenEndpointRequestOptions {
   issuer?: string;
   /** JWKS URL for the ID token signature. Default: the `jwks_uri` of the issuer's discovery document. */
   jwksUrl?: string;
+  /**
+   * RFC 8707 resource indicator: the API the access token is for, or a list of them (each is sent as
+   * its own `resource` parameter, in its canonical form). A value `canonicalResourceIndicator` refuses,
+   * or an empty list, is refused with `oauth/invalid_request` before anything is sent. Rakomi issues a
+   * token for one resource: a request that names more than one is refused by the server.
+   */
+  resource?: string | readonly string[];
+}
+
+/**
+ * Options for {@link revokeToken}: RFC 7009 revocation of one token at the `revocation_endpoint` of
+ * the issuer's discovery document. `timeoutMs` bounds the revocation request (default 10 000),
+ * `signal` cancels it and the discovery read before it, `fetch` sends it.
+ */
+export interface OAuthRevokeOptions extends TokenEndpointRequestOptions {
+  /** The refresh token or access token to revoke. */
+  token: string;
+  /**
+   * What `token` is (RFC 7009 §2.1): `'refresh_token'` (default) or `'access_token'`. Only a hint:
+   * the server still finds a token of the other type.
+   */
+  tokenTypeHint?: 'refresh_token' | 'access_token';
+  clientId?: string;
+  /** Confidential clients: sent in the request body (RFC 6749 §2.3.1). Omit for a public client (client_id only). */
+  clientSecret?: string;
+  /**
+   * The issuer of your environment, exactly (the `iss` its tokens carry). Required: the token is sent
+   * to the `revocation_endpoint` of this issuer's discovery document (fetched from `baseUrl` for a
+   * platform issuer), which must be on the origin the document was read from. `RakomiClient` fills it
+   * from its `issuer` config.
+   */
+  issuer?: string;
+  /** Where a platform issuer's discovery document is read from. Default: the Rakomi API host. */
+  baseUrl?: string;
 }
 
 /** Options for {@link verifyIdToken}. */
@@ -1056,6 +1099,13 @@ export interface OAuthRefreshOptions extends TokenEndpointRequestOptions {
    */
   scope?: string | string[];
   /**
+   * RFC 8707 resource indicator: the API the access token is for, or a list of them (each is sent as
+   * its own `resource` parameter, in its canonical form). A value `canonicalResourceIndicator` refuses,
+   * or an empty list, is refused with `oauth/invalid_request` before anything is sent. Rakomi issues a
+   * token for one resource: a request that names more than one is refused by the server.
+   */
+  resource?: string | readonly string[];
+  /**
    * The same {@link DpopSession} that was passed to `exchangeCode` for this
    * session. A DPoP proof is attached on refresh IFF the server has confirmed
    * the session is bound (`token_type === "DPoP"`); a Bearer session attaches
@@ -1063,6 +1113,26 @@ export interface OAuthRefreshOptions extends TokenEndpointRequestOptions {
    * the SDK's capability). Omit for a Bearer session.
    */
   dpop?: DpopSession;
+}
+
+/** Options for {@link clientCredentials}. */
+export interface ClientCredentialsOptions extends TokenEndpointRequestOptions {
+  /** Defaults to the client's own `clientId` when called on `RakomiClient`. */
+  clientId?: string;
+  /** Required: the client authenticates with its secret (RFC 6749 §4.4). */
+  clientSecret?: string;
+  baseUrl?: string;
+  /** The issuer of your environment, exactly; its discovery document names the token endpoint. Required. */
+  issuer?: string;
+  /** Space-delimited or array scopes. Without it the client's default scopes apply. */
+  scope?: string | string[];
+  /**
+   * RFC 8707 resource indicator: the API the access token is for, or a list of them (each is sent as
+   * its own `resource` parameter, in its canonical form). A value `canonicalResourceIndicator` refuses,
+   * or an empty list, is refused with `oauth/invalid_request` before anything is sent. Rakomi issues a
+   * token for one resource: a request that names more than one is refused by the server.
+   */
+  resource?: string | readonly string[];
 }
 
 /** Options for renewing a background-agent grant with {@link RakomiClient.refreshAgentToken}. */
@@ -1137,4 +1207,17 @@ export interface OAuthRotateOptions extends TokenEndpointRequestOptions {
    * server confirms a `cnf.jkt`-matched 200.
    */
   dpop: DpopSession;
+}
+
+/** Options for {@link buildEndSessionUrl} (OpenID Connect RP-Initiated Logout 1.0 §2). */
+export interface EndSessionUrlOptions {
+  /** The `end_session_endpoint` of the issuer's discovery document. */
+  endSessionEndpoint: string;
+  clientId: string;
+  /** The ID token the user signed in with, sent as `id_token_hint` in the URL: do not log the URL. */
+  idTokenHint?: string;
+  /** Where the issuer returns the browser; it must be registered for the client. */
+  postLogoutRedirectUri?: string;
+  /** An opaque value the issuer returns on `postLogoutRedirectUri`; needs it. */
+  state?: string;
 }

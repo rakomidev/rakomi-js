@@ -220,13 +220,23 @@ export class JwksCache {
     }
 
     const entries: JwkEntry[] = [];
-    for (const jwk of jwks) {
-      if (!isAcceptableSigningJwk(jwk)) continue;
+    const material = new Map<string, Set<string>>();
+    const acceptable = jwks.filter(isAcceptableSigningJwk);
+    for (const jwk of acceptable) {
+      const kid = jwk.kid as string;
+      const fingerprint = JSON.stringify([jwk.kty, jwk.alg, jwk.crv, jwk.n, jwk.e, jwk.x, jwk.y]);
+      material.set(kid, (material.get(kid) ?? new Set<string>()).add(fingerprint));
+    }
+    const seen = new Set<string>();
+    for (const jwk of acceptable) {
+      const kid = jwk.kid as string;
+      if ((material.get(kid)?.size ?? 0) > 1 || seen.has(kid)) continue;
+      seen.add(kid);
       const alg = jwk.alg as AllowedSigningAlgorithm;
       try {
         const key = await importJWK(jwk, alg);
         if (!(key instanceof Uint8Array)) {
-          entries.push({ kid: jwk.kid as string, key, alg });
+          entries.push({ kid, key, alg });
         }
       } catch {
       }

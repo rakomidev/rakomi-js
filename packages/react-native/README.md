@@ -252,6 +252,8 @@ have to branch:
 | The phone was offline | `PASSKEY_NETWORK_ERROR` — retryable; do **not** sign the user out |
 | The session is genuinely gone | `PASSKEY_SESSION_EXPIRED` — re-authenticate |
 | Too many attempts | `PASSKEY_RATE_LIMITED` (`retryAfterMs` when the server sent one) |
+| The tenant's attestation policy refused the authenticator | `PASSKEY_ATTESTATION_REFUSED` |
+| The server cannot check attestation right now | `PASSKEY_ATTESTATION_UNAVAILABLE` (`retryAfterMs` when the server sent one) |
 | Anything else the OS reported | `PASSKEY_CEREMONY_FAILED` (retryable) |
 
 Every error carries a `nextAction` (`retry` / `abort` / `none`) — branch on that rather than on the code

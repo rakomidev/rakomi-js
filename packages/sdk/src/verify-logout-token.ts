@@ -19,6 +19,7 @@ import {
   TOKEN_MALFORMED,
   TOKEN_NOT_YET_VALID,
 } from './errors.js';
+import { isCanonicalCompactJws } from './internal/compact-jws.js';
 import { isAllowedSigningAlgorithm } from './internal/signing-algorithms.js';
 import { JwksCache } from './jwks-cache.js';
 import type { LogoutTokenPayload, VerifyLogoutTokenOptions, VerifyResult } from './types.js';
@@ -127,6 +128,7 @@ export async function verifyLogoutToken(
     let kid: string | undefined;
     let headerAlg: string | undefined;
     try {
+      if (!isCanonicalCompactJws(token)) return { ok: false, error: TOKEN_MALFORMED() };
       const header = decodeProtectedHeader(token);
       if (!isAllowedSigningAlgorithm(header.alg)) {
         return { ok: false, error: TOKEN_INVALID_ALGORITHM() };

@@ -25,6 +25,13 @@ const PRIVATE_JWK_MEMBERS: readonly string[] = ['d', 'p', 'q', 'dp', 'dq', 'qi',
 /** Proof `iat` acceptance window, seconds (RFC 9449 §11.1); the same on both sides, like the Rakomi API. */
 export const DPOP_IAT_PAST_WINDOW_SECONDS = 60;
 export const DPOP_IAT_FUTURE_WINDOW_SECONDS = 60;
+/**
+ * Seconds a replay store keeps a `jti` past the last second its proof is accepted (`iat` + the past window).
+ * A store that evicts at `expiresAt <= now` would otherwise drop the `jti` while the proof is still
+ * acceptable; the margin also covers clock skew between verifiers that share one store. The Rakomi API adds
+ * the same 25 s to its replay-row TTL.
+ */
+const DPOP_REPLAY_MARGIN_SECONDS = 25;
 
 const JTI_MIN_LENGTH = 16;
 const JTI_MAX_LENGTH = 128;
@@ -165,7 +172,7 @@ async function checkProof(
       fresh = await options.onJti(jti, {
         jkt,
         iat,
-        expiresAt: iat + DPOP_IAT_PAST_WINDOW_SECONDS,
+        expiresAt: iat + DPOP_IAT_PAST_WINDOW_SECONDS + DPOP_REPLAY_MARGIN_SECONDS,
       });
     } catch {
       reject('replay_check_unavailable');
