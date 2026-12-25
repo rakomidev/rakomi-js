@@ -43,7 +43,8 @@ function discoveryRequestOf(options: ResolveAuthorizationEndpointOptions): Disco
  * it names another issuer or a non-https endpoint, `oauth/endpoint_missing` when it names no
  * authorization endpoint, `config/missing_issuer` without an issuer. A trusted document is kept for
  * an hour. `timeoutMs` (default 5 000) bounds the read, `signal` cancels it and `fetch` sends it; a
- * call with any of them reads on its own, and a failure of a read it cut short is not kept.
+ * call with any of them reads on its own, and a failure of a read it cut short is not kept. A document
+ * read with `fetch` is kept for calls with the same `fetch` only.
  */
 export async function resolveAuthorizationEndpoint(
   issuer: string,

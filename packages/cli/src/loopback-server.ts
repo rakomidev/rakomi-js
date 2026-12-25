@@ -162,7 +162,8 @@ export async function startLoopbackListener(): Promise<LoopbackListener> {
       res.end(ERROR_PAGE('This sign-in has already received its callback.'));
       return;
     }
-    if (expectedState === undefined || state !== expectedState) {
+    const repeated = ['code', 'state'].some((name) => url.searchParams.getAll(name).length > 1);
+    if (expectedState === undefined || state !== expectedState || repeated) {
       res.writeHead(400, { 'content-type': 'text/html; charset=utf-8' });
       res.end(ERROR_PAGE('This is not the callback of the sign-in in progress.'));
       return;

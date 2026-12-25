@@ -45,7 +45,7 @@ import { sdkFetch } from './lib/fetch-client.js';
 import { anonymousSignIn } from './oauth/anonymous-signin.js';
 import { AuthConfigManager } from './oauth/auth-config.js';
 import { buildAuthorizeUrl } from './oauth/authorize.js';
-import { type CallbackIssFailure, callbackIssFailure } from './oauth/callback-iss.js';
+import { type CallbackIssFailure, callbackIssFailure, type CallbackRepeatFailure, callbackRepeatFailure } from './oauth/callback-iss.js';
 import { directSignIn } from './oauth/direct-auth.js';
 import { parseOAuthCallbackError } from './oauth/errors.js';
 import {
@@ -330,6 +330,7 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
       }
 
       const issValues = url.searchParams.getAll('iss');
+      const repeatFailure = callbackRepeatFailure(url.searchParams);
       const reportCallbackFailure = async (error: AuthError): Promise<void> => {
         if (restoredInstance.current !== tm) {
           restoredInstance.current = tm;
@@ -337,7 +338,7 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
         }
         tm.reportSignInError(error);
       };
-      const refuseCallbackIss = (failure: CallbackIssFailure): void => {
+      const refuseCallback = (failure: CallbackIssFailure | CallbackRepeatFailure): void => {
         tm['eventLog'].push({ type: 'session_mismatch', severity: 'security', metadata: { reason: `oauth_${failure}` } });
         void reportCallbackFailure({ code: 'OAUTH_CALLBACK_ERROR', oauthError: 'oauth_state_mismatch', description: failure });
       };
@@ -356,9 +357,9 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
         const storedState = getSessionItem(oauthStateKey(clientId));
         discardPendingSignIn();
         void (async () => {
-          const issFailure = await callbackIssFailure(issValues, issuer, signOutDepsRef.current?.metadata);
-          if (issFailure !== undefined) {
-            refuseCallbackIss(issFailure);
+          const responseFailure = repeatFailure ?? (await callbackIssFailure(issValues, issuer, signOutDepsRef.current?.metadata));
+          if (responseFailure !== undefined) {
+            refuseCallback(responseFailure);
             return;
           }
           if (!storedState || !stateParam || !timeSafeEqual(storedState, stateParam)) {
@@ -428,9 +429,9 @@ export function RakomiProvider(props: RakomiProviderProps): React.ReactElement {
           removeSessionItem(nonceKey);
           removeSessionItem(resourceKey);
 
-          const issFailure = await callbackIssFailure(issValues, issuer, signOutDepsRef.current?.metadata);
-          if (issFailure !== undefined) {
-            refuseCallbackIss(issFailure);
+          const responseFailure = repeatFailure ?? (await callbackIssFailure(issValues, issuer, signOutDepsRef.current?.metadata));
+          if (responseFailure !== undefined) {
+            refuseCallback(responseFailure);
             return;
           }
 

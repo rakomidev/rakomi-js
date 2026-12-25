@@ -61,6 +61,22 @@ interface CacheEntry {
 /** Discovered documents by `issuerEndpointCacheKey`. Internal: tests seed it through their fixture. */
 export const issuerEndpointCache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<VerifyResult<IssuerEndpoints>>>();
+/** What each caller's own `fetch` read: a proxy or a mock never answers for the other callers. */
+let ownFetchCaches = new WeakMap<typeof globalThis.fetch, Map<string, CacheEntry>>();
+
+function ownFetchCache(ownFetch: typeof globalThis.fetch): Map<string, CacheEntry> {
+  let cache = ownFetchCaches.get(ownFetch);
+  if (cache === undefined) {
+    cache = new Map();
+    ownFetchCaches.set(ownFetch, cache);
+  }
+  return cache;
+}
+
+function freshEntry(cache: Map<string, CacheEntry>, key: string): CacheEntry | undefined {
+  const entry = cache.get(key);
+  return entry !== undefined && Date.now() < entry.expiresAt ? entry : undefined;
+}
 
 /** The cache key of `issuer`'s document read from `baseUrl` (platform issuer) or its own origin. */
 export function issuerEndpointCacheKey(issuer: string, baseUrl: string | undefined): string {
@@ -225,15 +241,16 @@ async function readEndpoints(
   return { ok: false, error: OAUTH_DISCOVERY_UNAVAILABLE(lastProblem) };
 }
 
-function keep(key: string, read: VerifyResult<IssuerEndpoints>): void {
-  issuerEndpointCache.set(key, { result: read, expiresAt: Date.now() + (read.ok ? CACHE_TTL_MS : FAILURE_TTL_MS) });
+function keep(cache: Map<string, CacheEntry>, key: string, read: VerifyResult<IssuerEndpoints>): void {
+  cache.set(key, { result: read, expiresAt: Date.now() + (read.ok ? CACHE_TTL_MS : FAILURE_TTL_MS) });
 }
 
 /**
  * The endpoint `name` of `issuer`, read from its verified discovery document (fetched from
  * `baseUrl` for a platform issuer, from the issuer's own origin otherwise). A trusted document is
  * kept for an hour, a failure for five seconds. `request` bounds a read: its `timeoutMs` and
- * `signal` (see the file header). Never rejects.
+ * `signal` (see the file header). A read by `request.fetch` is kept for that `fetch` only; it still uses a
+ * trusted document the global `fetch` read. Never rejects.
  */
 export async function resolveIssuerEndpoint(
   issuer: string | undefined,
@@ -246,21 +263,23 @@ export async function resolveIssuerEndpoint(
   const key = issuerEndpointCacheKey(issuer, baseUrl);
 
   let result: VerifyResult<IssuerEndpoints>;
-  const hit = issuerEndpointCache.get(key);
+  const cache = request.fetch === undefined ? issuerEndpointCache : ownFetchCache(request.fetch);
+  const shared = freshEntry(issuerEndpointCache, key);
+  const hit = request.fetch === undefined || shared?.result.ok === true ? shared : freshEntry(cache, key);
   const callerBound =
     request.signal !== undefined || request.fetch !== undefined || isValidRequestTimeoutMs(request.timeoutMs);
-  if (hit !== undefined && Date.now() < hit.expiresAt) {
+  if (hit !== undefined) {
     result = hit.result;
   } else if (callerBound) {
     const control = requestSignal(request.signal, requestTimeoutMs(request.timeoutMs, DISCOVERY_TIMEOUT_MS));
     result = await readEndpoints(issuer, origin, control, request.fetch);
-    if (result.ok || !control.signal.aborted) keep(key, result);
+    if (result.ok || !control.signal.aborted) keep(cache, key, result);
   } else {
     let pending = inFlight.get(key);
     if (pending === undefined) {
       pending = readEndpoints(issuer, origin, requestSignal(undefined, DISCOVERY_TIMEOUT_MS))
         .then((read) => {
-          keep(key, read);
+          keep(issuerEndpointCache, key, read);
           return read;
         })
         .finally(() => inFlight.delete(key));
@@ -280,5 +299,6 @@ export async function resolveIssuerEndpoint(
 /** Forget every discovered document. */
 export function clearIssuerEndpointCache(): void {
   issuerEndpointCache.clear();
+  ownFetchCaches = new WeakMap();
   inFlight.clear();
 }

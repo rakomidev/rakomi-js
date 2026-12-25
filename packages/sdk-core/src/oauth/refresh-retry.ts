@@ -77,13 +77,24 @@ const DEFINITIVE_OAUTH_ERRORS: ReadonlySet<string> = new Set([
  * 4. **A 2xx whose body cannot be read**: the server rotated the token; it is never presented again.
  */
 
-/** Error codes (undici/Node `cause.code`) that prove no request was written. */
+/**
+ * Error codes (undici/Node `cause.code`) that prove no request was written. A code that can also come after the request
+ * (`ECONNRESET`, `ETIMEDOUT`, `UND_ERR_SOCKET`, an OpenSSL `ERR_SSL_*`) is no proof and stays a lost answer.
+ */
 const NEVER_SENT_ERROR_CODES: ReadonlySet<string> = new Set([
   'ECONNREFUSED',
   'ENOTFOUND',
   'EAI_AGAIN',
   'ENETUNREACH',
   'EHOSTUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
 ]);
 
 /**
@@ -177,6 +188,18 @@ export interface RefreshRetryOnceOutcome<R> {
 }
 
 /**
+ * Milliseconds since this call: the larger of the wall clock's and the monotonic clock's answer. The wall clock can be
+ * set back and the monotonic one can stop while a device sleeps; either alone could allow a retry the server
+ * already treats as reuse.
+ */
+function elapsedSince(now: () => number): () => number {
+  const monotonic = (): number => (typeof performance === 'undefined' ? 0 : performance.now());
+  const startedAt = now();
+  const startedMonotonic = monotonic();
+  return () => Math.max(now() - startedAt, monotonic() - startedMonotonic);
+}
+
+/**
  * Send a refresh, and after a {@link isRefreshRetryOnceStatus} failure or a transport failure send it
  * once more, immediately — never later and never a third time.
  *
@@ -201,13 +224,12 @@ export async function refreshWithOneImmediateRetry<R>(input: {
   cancelled: (result: R) => boolean;
   now?: () => number;
 }): Promise<RefreshRetryOnceOutcome<R>> {
-  const now = input.now ?? Date.now;
-  const startedAt = now();
+  const elapsed = elapsedSince(input.now ?? Date.now);
   const first = await input.send();
   const trigger = input.retryOnceTrigger(first);
   if (trigger === undefined) return { result: first, retried: false };
   if (input.cancelled(first)) return { result: first, uncertainAfter: trigger, retried: false };
-  if (now() - startedAt > REFRESH_RETRY_ONCE_DEADLINE_MS) {
+  if (elapsed() > REFRESH_RETRY_ONCE_DEADLINE_MS) {
     return { result: first, uncertainAfter: trigger, retried: false };
   }
   const second = await input.send();
