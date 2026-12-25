@@ -8,11 +8,26 @@ export function isRefreshRetryOnceStatus(status: number): boolean {
   return status !== 503 && !(status >= 521 && status <= 523);
 }
 
-const NEVER_SENT_ERROR_CODES: ReadonlySet<string> = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH']);
+/** The codes of `@rakomi/sdk-core`'s set of the same name; see there why each is a proof. */
+const NEVER_SENT_ERROR_CODES: ReadonlySet<string> = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
 
 /**
- * `true` when a `fetch` rejection proves the request never left (connection refused, host not found, network
- * unreachable): the refresh token was not presented, so the failure is not an unknown outcome and the caller may
+ * `true` when a `fetch` rejection proves the request never left (connection refused or timed out, host not
+ * found, network unreachable, the server's certificate refused): the refresh token was not presented, so the failure is not an unknown outcome and the caller may
  * present the same token again later. A timeout, a reset or a bare `fetch failed` is no proof. Mirrors
  * `isRequestNeverSent` of `@rakomi/sdk-core` (the server runtime has no connectivity flag).
  */
@@ -46,6 +61,18 @@ export interface RefreshRetryOnceOutcome<R> {
 }
 
 /**
+ * Milliseconds since this call: the larger of the wall clock's and the monotonic clock's answer. The wall clock can be
+ * set back and the monotonic one can stop while a device sleeps; either alone could allow a retry the server
+ * already treats as reuse.
+ */
+function elapsedSince(now: () => number): () => number {
+  const monotonic = (): number => (typeof performance === 'undefined' ? 0 : performance.now());
+  const startedAt = now();
+  const startedMonotonic = monotonic();
+  return () => Math.max(now() - startedAt, monotonic() - startedMonotonic);
+}
+
+/**
  * Send a refresh, and after a retry-once failure send it once more, immediately — never later and
  * never a third time. Anything after the retry that is not settled leaves the outcome unknown.
  */
@@ -60,13 +87,12 @@ export async function refreshWithOneImmediateRetry<R>(input: {
   cancelled: (result: R) => boolean;
   now?: () => number;
 }): Promise<RefreshRetryOnceOutcome<R>> {
-  const now = input.now ?? Date.now;
-  const startedAt = now();
+  const elapsed = elapsedSince(input.now ?? Date.now);
   const first = await input.send();
   const trigger = input.retryOnceTrigger(first);
   if (trigger === undefined) return { result: first, retried: false };
   if (input.cancelled(first)) return { result: first, uncertainAfter: trigger, retried: false };
-  if (now() - startedAt > REFRESH_RETRY_ONCE_DEADLINE_MS) {
+  if (elapsed() > REFRESH_RETRY_ONCE_DEADLINE_MS) {
     return { result: first, uncertainAfter: trigger, retried: false };
   }
   const second = await input.send();

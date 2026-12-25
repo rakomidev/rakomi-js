@@ -41,8 +41,8 @@ export class CliError extends Error {
 
 /**
  * A transport failure of one HTTP attempt (no response was read). `requestNotSent` is `true` only when the request
- * provably never left: the connection was refused, the host did not resolve, or the network was unreachable, all before
- * the request was written. A timeout, a reset or any other failure is not proof — the server may have received the
+ * provably never left: the connection was refused or timed out, the host did not resolve, the network was unreachable, or
+ * the server's certificate was refused, all before the request was written. An answer timeout, a reset or any other failure is not proof — the server may have received the
  * request and answered, so a caller that sends a one-use credential must treat it as sent.
  */
 export class TransportError extends CliError {
@@ -55,8 +55,25 @@ export class TransportError extends CliError {
   }
 }
 
-/** Error codes (undici `cause.code`, Node `code`) that prove no request was written. */
-const NEVER_SENT_CODES: ReadonlySet<string> = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH']);
+/**
+ * Error codes (undici `cause.code`, Node `code`) that prove no request was written: the same as in `@rakomi/sdk-core`
+ * (`oauth/refresh-retry.ts`, which says why each is a proof); packages/sdk/test/refresh-retry-once-parity.test.ts compares them.
+ */
+const NEVER_SENT_CODES: ReadonlySet<string> = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
 
 /** `true` iff a `fetch` rejection proves the request never left (see {@link TransportError}). */
 export function isRequestNotSent(err: unknown): boolean {

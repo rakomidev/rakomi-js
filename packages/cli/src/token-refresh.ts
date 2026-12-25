@@ -204,6 +204,7 @@ async function refreshUnlocked(
     );
 
   const startedAt = Date.now();
+  const startedMonotonic = performance.now();
   let result: HttpResult<RefreshTokenResponse> | undefined;
   try {
     result = await send();
@@ -223,7 +224,7 @@ async function refreshUnlocked(
     result = undefined;
   }
   if (result === undefined || isRefreshRetryOnceStatus(result.status)) {
-    if (Date.now() - startedAt <= REFRESH_RETRY_ONCE_DEADLINE_MS) {
+    if (Math.max(Date.now() - startedAt, performance.now() - startedMonotonic) <= REFRESH_RETRY_ONCE_DEADLINE_MS) {
       try {
         result = await send();
       } catch (err) {

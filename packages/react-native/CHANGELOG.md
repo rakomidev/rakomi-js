@@ -1,3 +1,7 @@
+## 0.21.1 — 2026-12-25
+
+- A sign-in callback that repeats `code` or `state` is refused (RFC 6749 §3.1); before, the first value was used. `@rakomi/react` and `@rakomi/react-native` report `OAUTH_CALLBACK_ERROR` with the description `code_duplicate` or `state_duplicate`, as they do for a repeated `iss`; `rakomi login` answers such a request with 400 and keeps waiting for its own callback.
+
 ## 0.21.0 — 2026-12-24
 
 - Breaking: the React and React Native token verifiers (ID token and access token) refuse a token that is not in canonical compact form (RFC 7515 §2: base64url segments without padding or stray characters), as `@rakomi/node` already does. `@rakomi/sdk-core` exports `isCanonicalCompactJws()`. An RSA key whose public exponent is longer than 256 bits is refused before it is parsed. A JWKS in which one `kid` names two different keys still selects neither.

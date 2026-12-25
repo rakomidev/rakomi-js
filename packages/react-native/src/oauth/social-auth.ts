@@ -565,6 +565,14 @@ function parseCallback(callbackUrl: string, expectedRedirectUri: string, expecte
       error: { code: 'OAUTH_CALLBACK_ERROR', oauthError: 'oauth_state_mismatch', description: 'iss_duplicate' },
     };
   }
+  for (const name of ['state', 'code']) {
+    if (params.getAll(name).length > 1) {
+      return {
+        ok: false,
+        error: { code: 'OAUTH_CALLBACK_ERROR', oauthError: 'oauth_state_mismatch', description: `${name}_duplicate` },
+      };
+    }
+  }
   const iss = params.get('iss');
   if (iss !== null ? !sameIssuer(iss, expectedIssuer) : issRequired) {
     return {

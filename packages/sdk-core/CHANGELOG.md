@@ -1,3 +1,8 @@
+## 0.22.1 — 2026-12-25
+
+- A refresh whose connection timed out, or whose server certificate was refused, keeps its refresh token. Such a request was never sent, so `@rakomi/node` returns `oauth/network_error` without a retry and the token can be used again later; before, it returned `auth/refresh_outcome_unknown`, which tells the app to sign the user in again. The `rakomi` CLI likewise keeps its login instead of asking for a new one. A reset, an answer timeout or a TLS protocol error can also come after the request was sent and is still an unknown outcome.
+- The one immediate retry of a refresh is timed by the system clock and the monotonic clock together, and the larger answer counts. Before, a system clock set back during the request could let the SDK or the `rakomi` CLI retry after the server's window had closed, which the server treats as reuse of the refresh token.
+
 ## 0.22.0 — 2026-12-24
 
 - Breaking: the React and React Native token verifiers (ID token and access token) refuse a token that is not in canonical compact form (RFC 7515 §2: base64url segments without padding or stray characters), as `@rakomi/node` already does. `@rakomi/sdk-core` exports `isCanonicalCompactJws()`. An RSA key whose public exponent is longer than 256 bits is refused before it is parsed. A JWKS in which one `kid` names two different keys still selects neither.

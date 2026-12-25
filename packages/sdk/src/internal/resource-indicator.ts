@@ -168,8 +168,9 @@ export type ResourceIndicator = string | readonly string[];
  * The `resource` values to send, each in its canonical form ({@link canonicalResourceIndicator}): one
  * helper for every request this SDK builds (authorization URL, code, refresh, client credentials, token
  * exchange, device authorization and its token poll, CIBA), so the checks and the wire form cannot
- * drift. Values with the same canonical form are sent once. `undefined` gives none. An empty list, or a value {@link canonicalResourceIndicator} refuses,
- * is refused with the message of the error to raise.
+ * drift. Values with the same canonical form are sent once. `undefined` gives none. An empty list,
+ * or a value {@link canonicalResourceIndicator} refuses, is refused with the message of the error to
+ * raise.
  */
 export function resourceValues(resource: ResourceIndicator | undefined): { values: readonly string[] } | { refusal: string } {
   if (resource === undefined) return { values: [] };
