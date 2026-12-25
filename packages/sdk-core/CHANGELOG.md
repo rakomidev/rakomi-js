@@ -1,3 +1,8 @@
+## 0.22.3 — 2026-12-25
+
+- The package builds and type-checks with `jose` 6.3. `getKeySet()` of the key cache is typed as the call signature that `jose.jwtVerify` takes; the `jwks()` member that `jose` 6.3 adds to its own resolver is not part of it.
+- An RSA signature that is not below the modulus of its key is refused (RFC 8017 §5.2.2). WebKit's WebCrypto accepts such a signature, so in Safari one valid token could be written in more than one way. A token could not be forged with it.
+
 ## 0.22.1 — 2026-12-25
 
 - A refresh whose connection timed out, or whose server certificate was refused, keeps its refresh token. Such a request was never sent, so `@rakomi/node` returns `oauth/network_error` without a retry and the token can be used again later; before, it returned `auth/refresh_outcome_unknown`, which tells the app to sign the user in again. The `rakomi` CLI likewise keeps its login instead of asking for a new one. A reset, an answer timeout or a TLS protocol error can also come after the request was sent and is still an unknown outcome.

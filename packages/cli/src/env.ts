@@ -52,14 +52,15 @@ export const CI_FEDERATION_SESSION_CLIENT_ID = 'oidc-federation';
 
 /**
  * The platform's own tenant-administration client (`rakomi login --tenant-admin`): a public client that signs in
- * through the browser with PKCE and a DPoP key, and asks for the `tenants:manage` scope. The server grants that scope
- * only to a verified owner of a tenant, issues short-lived DPoP-bound tokens for it, and checks ownership of the
+ * through the browser with PKCE and a DPoP key, and asks for the `tenants:manage`, `sso:read` and `sso:write` scopes.
+ * The server grants `tenants:manage` and `sso:write` only to a verified owner of a tenant and `sso:read` only to a
+ * verified member of one, issues short-lived DPoP-bound tokens for them, and checks the caller's role in the named
  * tenant on every request.
  */
 export const TENANT_ADMIN_CLIENT_ID = 'rakomi-cli-tenant-admin';
 
 /** The scope `rakomi login --tenant-admin` requests — exactly the tenant-administration client's registered scopes. */
-export const TENANT_ADMIN_LOGIN_SCOPE = 'openid profile email tenants:manage';
+export const TENANT_ADMIN_LOGIN_SCOPE = 'openid profile email tenants:manage sso:read sso:write';
 
 /**
  * True iff `id` is a CIMD `client_id` — an absolute `https://` URL, no userinfo, no fragment. A

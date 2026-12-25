@@ -1,3 +1,7 @@
+## 0.23.3 — 2026-12-25
+
+- An RSA signature that is not below the modulus of its key is refused (RFC 8017 §5.2.2). WebKit's WebCrypto accepts such a signature, so in Safari one valid token could be written in more than one way. A token could not be forged with it.
+
 ## 0.23.1 — 2026-12-25
 
 - A sign-in callback that repeats `code` or `state` is refused (RFC 6749 §3.1); before, the first value was used. `@rakomi/react` and `@rakomi/react-native` report `OAUTH_CALLBACK_ERROR` with the description `code_duplicate` or `state_duplicate`, as they do for a repeated `iss`; `rakomi login` answers such a request with 400 and keeps waiting for its own callback.

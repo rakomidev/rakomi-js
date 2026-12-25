@@ -1,6 +1,6 @@
 {
   "name": "@rakomi/react-native",
-  "version": "0.21.1",
+  "version": "0.21.3",
   "description": "React Native / Expo SDK for Rakomi authentication.",
   "keywords": [
     "rakomi",

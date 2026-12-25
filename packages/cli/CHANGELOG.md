@@ -1,3 +1,7 @@
+## 0.9.3 — 2026-12-25
+
+- `rakomi login --tenant-admin` also asks for the `sso:read` and `sso:write` scopes, so its session can manage a tenant's SSO connections through `/v1/sso/*`. The server grants `sso:read` to a member of a tenant and `sso:write` to its owner; anyone else signs in without them.
+
 ## 0.9.1 — 2026-12-25
 
 - A sign-in callback that repeats `code` or `state` is refused (RFC 6749 §3.1); before, the first value was used. `@rakomi/react` and `@rakomi/react-native` report `OAUTH_CALLBACK_ERROR` with the description `code_duplicate` or `state_duplicate`, as they do for a repeated `iss`; `rakomi login` answers such a request with 400 and keeps waiting for its own callback.

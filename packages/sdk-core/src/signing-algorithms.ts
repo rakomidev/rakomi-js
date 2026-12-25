@@ -31,6 +31,17 @@ export function isAcceptableSigningJwk(jwk: JWK): boolean {
   return jwk.kty === 'RSA' && isUsableRsaPublicKey(jwk);
 }
 
+/**
+ * `true` when `signature` (base64url) is a number below the modulus of the RSA key `jwk` (RFC 8017 §5.2.2, step 1).
+ * WebCrypto in WebKit accepts a signature with the modulus added, so one token would have several valid spellings.
+ */
+export function isRsaSignatureInRange(signature: string, jwk: JWK): boolean {
+  if (typeof jwk.n !== 'string' || signature.length > jwk.n.length) return false;
+  const s = base64urlToBigInt(signature);
+  const n = base64urlToBigInt(jwk.n);
+  return s !== null && n !== null && s < n;
+}
+
 const MIN_RSA_MODULUS_BITS = 2048;
 const MIN_RSA_PUBLIC_EXPONENT = 65537n;
 const MAX_RSA_PUBLIC_EXPONENT_BITS = 256;

@@ -1,3 +1,7 @@
+## 0.26.3 — 2026-12-25
+
+- The in-memory DPoP replay store that `middleware()` uses when you pass no `dpop.onJti` now holds at most 10,000 unexpired proofs for one DPoP key, out of its 100,000 in all. Before, one client signing proofs as fast as it could fill the whole store, and every other client was refused until its proofs expired. Past its own limit only that key's requests are refused, with `503` and `Retry-After`, as for any unavailable replay store.
+
 ## 0.26.1 — 2026-12-25
 
 - A discovery document read with your own `fetch` is kept for calls with the same `fetch` only. Before, a proxy or a test double given to one call also answered, or failed, the discovery reads of every other caller in the process.
