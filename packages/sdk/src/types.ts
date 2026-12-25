@@ -757,7 +757,12 @@ export interface MiddlewareDpopOptions {
    * middleware keeps its own in-memory store, which covers one process: a proof is accepted once
    * per middleware instance. Run more than one instance? Pass a hook backed by a shared store
    * (an atomic set-if-absent with a TTL), or a proof can be replayed against another instance
-   * within its 60-second `iat` window.
+   * within its 60-second `iat` window. The in-memory store holds at most 100,000 unexpired proofs,
+   * 10,000 of them for one DPoP key; past either limit it refuses the request with `503` and
+   * `Retry-After`, as for any unavailable store, so one client cannot crowd out the others. A proof
+   * is held until its `iat` plus 85 seconds, so one key whose clock is right is refused past about
+   * 117 requests per second to one instance; a client that sends more from one key needs its own
+   * `onJti`.
    */
   onJti?: DpopJtiHook;
 }

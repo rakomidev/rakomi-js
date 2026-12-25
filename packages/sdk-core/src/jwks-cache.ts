@@ -27,13 +27,21 @@
  * from the token alone. A key missing `alg` is dropped, not defaulted.
  */
 
-import { createLocalJWKSet, type JSONWebKeySet, type JWK } from 'jose';
+import { createLocalJWKSet, errors, type JSONWebKeySet, type JWK } from 'jose';
 
-import { isAcceptableSigningJwk } from './signing-algorithms.js';
+import { isAcceptableSigningJwk, isRsaSignatureInRange } from './signing-algorithms.js';
 
 export interface JwksDocument {
   keys: JWK[];
 }
+
+type JoseKeyResolver = ReturnType<typeof createLocalJWKSet>;
+
+/**
+ * The key resolver handed to `jose.jwtVerify`. Only the call signature of jose's own resolver: from 6.3 that one also
+ * carries a `jwks` member, which this resolver does not have.
+ */
+export type JwksKeyResolver = (...args: Parameters<JoseKeyResolver>) => ReturnType<JoseKeyResolver>;
 
 /**
  * Narrow a fetched JWKS document to the keys allowed to verify a signature. The ORIGINAL
@@ -42,6 +50,22 @@ export interface JwksDocument {
  */
 function signingKeys(document: JwksDocument): JSONWebKeySet {
   return { keys: document.keys.filter((k) => isAcceptableSigningJwk(k)) } as JSONWebKeySet;
+}
+
+/**
+ * The key resolver of a JWKS document. It refuses an RSA signature that is not below the modulus of its key: jose leaves
+ * that check to WebCrypto, and WebKit does not make it.
+ */
+function keyResolver(document: JwksDocument): JwksKeyResolver {
+  const { keys } = signingKeys(document);
+  const local = createLocalJWKSet({ keys });
+  return async (header, token) => {
+    const rsaKeys = keys.filter((k) => k.kty === 'RSA' && k.alg === header?.alg && (header?.kid === undefined || k.kid === header.kid));
+    if (token !== undefined && rsaKeys.some((k) => !isRsaSignatureInRange(token.signature, k))) {
+      throw new errors.JWSSignatureVerificationFailed();
+    }
+    return local(header, token);
+  };
 }
 
 export interface JwksCacheOptions {
@@ -86,7 +110,7 @@ const MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface JwksCache {
   /** Resolve a key resolver compatible with `jose.jwtVerify`. Refreshes if stale. */
-  getKeySet(): Promise<ReturnType<typeof createLocalJWKSet>>;
+  getKeySet(): Promise<JwksKeyResolver>;
   /** Last fetched document (or null if never fetched). */
   peek(): { document: JwksDocument; fetchedAt: number } | null;
   /** Force-refresh on next call. */
@@ -98,15 +122,15 @@ export interface JwksCache {
    * throws {@link JwksUnavailableError} (the keys are unavailable, not the token refused); any other
    * error, or a second "no matching key", is returned to the caller as-is.
    */
-  withKeyRotationRetry<T>(verify: (keySet: ReturnType<typeof createLocalJWKSet>) => Promise<T>): Promise<T>;
+  withKeyRotationRetry<T>(verify: (keySet: JwksKeyResolver) => Promise<T>): Promise<T>;
 }
 
 export function createJwksCache(options: JwksCacheOptions): JwksCache {
   const ttl = Math.min(options.ttlMs ?? 24 * 60 * 60 * 1000, MAX_TTL_MS);
   const now = options.now ?? Date.now;
 
-  let cached: { document: JwksDocument; fetchedAt: number; resolver: ReturnType<typeof createLocalJWKSet> } | null = null;
-  let inFlight: Promise<ReturnType<typeof createLocalJWKSet>> | null = null;
+  let cached: { document: JwksDocument; fetchedAt: number; resolver: JwksKeyResolver } | null = null;
+  let inFlight: Promise<JwksKeyResolver> | null = null;
   let lastRefreshAttemptAt: number | null = null;
   let lastRefreshFailure: { error: unknown } | null = null;
 
@@ -114,11 +138,11 @@ export function createJwksCache(options: JwksCacheOptions): JwksCache {
     cached = {
       document: options.initial.document,
       fetchedAt: options.initial.fetchedAt,
-      resolver: createLocalJWKSet(signingKeys(options.initial.document)),
+      resolver: keyResolver(options.initial.document),
     };
   }
 
-  async function refresh(): Promise<ReturnType<typeof createLocalJWKSet>> {
+  async function refresh(): Promise<JwksKeyResolver> {
     if (inFlight) return inFlight;
     lastRefreshAttemptAt = now();
     inFlight = (async () => {
@@ -131,7 +155,7 @@ export function createJwksCache(options: JwksCacheOptions): JwksCache {
       }
       lastRefreshFailure = null;
       const fetchedAt = now();
-      const resolver = createLocalJWKSet(signingKeys(document));
+      const resolver = keyResolver(document);
       cached = { document, fetchedAt, resolver };
       options.onFetched?.(document, fetchedAt);
       return resolver;
@@ -141,7 +165,7 @@ export function createJwksCache(options: JwksCacheOptions): JwksCache {
     return inFlight;
   }
 
-  async function getKeySet(): Promise<ReturnType<typeof createLocalJWKSet>> {
+  async function getKeySet(): Promise<JwksKeyResolver> {
     if (cached && now() - cached.fetchedAt < ttl) return cached.resolver;
     try {
       return await refresh();
@@ -163,7 +187,7 @@ export function createJwksCache(options: JwksCacheOptions): JwksCache {
           if (lastRefreshFailure !== null) throw new JwksUnavailableError(lastRefreshFailure.error);
           throw err;
         }
-        let fresh: ReturnType<typeof createLocalJWKSet>;
+        let fresh: JwksKeyResolver;
         try {
           fresh = await refresh();
         } catch (fetchError) {

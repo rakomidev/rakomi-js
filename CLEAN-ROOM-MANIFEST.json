@@ -29,14 +29,14 @@
   "packages": [
     {
       "name": "@rakomi/node",
-      "version": "0.26.1",
+      "version": "0.26.3",
       "tagPrefix": "sdk",
       "emittedSymbols": [],
       "fileCount": 47
     },
     {
       "name": "@rakomi/react",
-      "version": "0.23.1",
+      "version": "0.23.3",
       "tagPrefix": "react",
       "emittedSymbols": [
         "GA_LOCALES",
@@ -63,14 +63,14 @@
     },
     {
       "name": "@rakomi/react-native",
-      "version": "0.21.1",
+      "version": "0.21.3",
       "tagPrefix": "react-native",
       "emittedSymbols": [],
       "fileCount": 53
     },
     {
       "name": "@rakomi/sdk-core",
-      "version": "0.22.1",
+      "version": "0.22.3",
       "tagPrefix": "sdk-core",
       "emittedSymbols": [
         "GA_LOCALES",
@@ -102,7 +102,7 @@
     },
     {
       "name": "rakomi",
-      "version": "0.9.1",
+      "version": "0.9.3",
       "tagPrefix": "cli",
       "emittedSymbols": [],
       "fileCount": 42
@@ -179,7 +179,7 @@
     },
     {
       "path": "packages/cli/src/env.ts",
-      "sha256": "sha256:f2211f35692eb035db1cff74b3affb0cf19e4840ce6e683890ea7060ad0cddc6"
+      "sha256": "sha256:53ba1d1293a777bf7ce3dae89b320a41940f406489747c91600cd23741347ce1"
     },
     {
       "path": "packages/cli/src/errors.ts",
@@ -1011,7 +1011,7 @@
     },
     {
       "path": "packages/sdk-core/src/jwks-cache.ts",
-      "sha256": "sha256:31ccc6a23ccf73edad385a0bdd5ee05e3db27a249547660dde28c0672881ca1f"
+      "sha256": "sha256:6ef41cfd8705f3038d1f24afbcf74270ac5d710273c49741f860641ed1663a5a"
     },
     {
       "path": "packages/sdk-core/src/jwt-decode.ts",
@@ -1127,7 +1127,7 @@
     },
     {
       "path": "packages/sdk-core/src/signing-algorithms.ts",
-      "sha256": "sha256:60976ac735992699bcf7b84867262baf48001fe5d4aee5980c31dd9332e630c2"
+      "sha256": "sha256:8ec2139d131dec65dc753c8903c00e2c27465422ce4aacc2e9a11f13bf0c398c"
     },
     {
       "path": "packages/sdk-core/src/storage-keys.ts",
@@ -1247,7 +1247,7 @@
     },
     {
       "path": "packages/sdk/src/internal/memory-jti-store.ts",
-      "sha256": "sha256:7f86fc6db41f51c93c733f579fa71487ce008edde2eedf7053af38bbff11c862"
+      "sha256": "sha256:a3cfbf3b94a098570f9722f4c83ec5ddb4d4601d595862fd34bf891672a27fd7"
     },
     {
       "path": "packages/sdk/src/internal/redirect-uri.ts",
@@ -1311,7 +1311,7 @@
     },
     {
       "path": "packages/sdk/src/types.ts",
-      "sha256": "sha256:abffc17b75f9e98a0053badbec81f689d3acc9bb355d0f75f668f44b8cd070d2"
+      "sha256": "sha256:5c2419556912683461c97af4dc75d7dccd660ac95782616635b2a20579c4761e"
     },
     {
       "path": "packages/sdk/src/verify-dpop-binding.ts",
