@@ -1,3 +1,7 @@
+## 0.26.4 — 2026-12-26
+
+- Concurrent `refreshToken()` and `rotateRefreshKey()` calls share one request only when the refresh token, `clientId`, `issuer` and (for the Rakomi platform issuer) the origin of `baseUrl` are all the same. Before, the token alone decided: in a process that serves several clients, a call that presented another client's refresh token while that client was refreshing it got the other client's new tokens. Now it sends its own request, which the server refuses.
+
 ## 0.26.3 — 2026-12-25
 
 - The in-memory DPoP replay store that `middleware()` uses when you pass no `dpop.onJti` now holds at most 10,000 unexpired proofs for one DPoP key, out of its 100,000 in all. Before, one client signing proofs as fast as it could fill the whole store, and every other client was refused until its proofs expired. Past its own limit only that key's requests are refused, with `503` and `Retry-After`, as for any unavailable replay store.

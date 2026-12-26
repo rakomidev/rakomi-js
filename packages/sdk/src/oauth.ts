@@ -27,6 +27,7 @@ import {
   RakomiError,
 } from './errors.js';
 import { isEpochSeconds } from './internal/auth-time.js';
+import { discoveryOriginFor } from './internal/issuer.js';
 import { type DiscoveryRequestOptions, resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
 import { redirectUriShapeError } from './internal/redirect-uri.js';
 import { isRefreshRetryOnceStatus, isRequestNeverSent, refreshWithOneImmediateRetry } from './internal/refresh-retry-once.js';
@@ -63,13 +64,13 @@ const DEFAULT_SCOPE = 'openid profile email';
 /**
  * The ONE serialization choke point every refresh_token-consuming operation
  * (ordinary {@link refreshToken} AND key {@link rotateRefreshKey}) passes through,
- * keyed by the refresh_token VALUE.
+ * keyed by the refresh_token VALUE, the client, its issuer and environment ({@link refreshTokenGateKey}).
  *
  * The server one-time-uses + rotates the refresh token on EVERY successful
  * `grant_type=refresh_token`, so two operations that both carry the same token
  * value can NEVER both spend it — neither concurrently NOR sequentially —
  * without tripping server refresh-reuse detection, which nuclear-revokes the
- * whole session. A single token-keyed map is therefore the correct primitive
+ * whole session. A single map is therefore the correct primitive
  * for BOTH operation kinds, not two independent latches.
  *
  * - **Same-kind** concurrency on one token COALESCES onto the single in-flight
@@ -91,21 +92,40 @@ interface InflightRefreshOp {
   kind: RefreshOpKind;
   promise: Promise<VerifyResult<OAuthTokenResponse>>;
 }
-const inflightByToken = new Map<string, InflightRefreshOp>();
+const inflightRefreshes = new Map<string, InflightRefreshOp>();
 
 /**
- * Run a refresh_token-consuming operation under the token-keyed gate. Same-kind
+ * The map serves every client of the process, and the server binds a refresh token to the client it was issued to
+ * (RFC 6749 §10.4): a call that names another client or issuer sends its own request and gets the server's answer to
+ * it, never the tokens of the first client. Every platform deployment has the same issuer, so for it the origin of
+ * `baseUrl` takes part too; the origin alone, because two spellings of one base URL must not send the token twice.
+ * The scope takes no part: the token is good for one request, whatever scope that request asks for.
+ */
+function refreshTokenGateKey(options: {
+  refreshToken: string;
+  clientId?: string;
+  issuer?: string;
+  baseUrl?: string;
+}): string {
+  const issuer = options.issuer ?? '';
+  const platformBase = discoveryOriginFor(issuer, options.baseUrl ?? DEFAULT_BASE_URL);
+  const environment = platformBase === undefined ? '' : new URL(platformBase).origin;
+  return JSON.stringify([issuer, environment, options.clientId ?? '', options.refreshToken]);
+}
+
+/**
+ * Run a refresh_token-consuming operation under the gate, `key` from {@link refreshTokenGateKey}. Same-kind
  * concurrency coalesces; cross-kind concurrency fails-safe on the loser (no second
  * spend). The gate entry is registered SYNCHRONOUSLY before the first async
  * signing (TOCTOU pin) so a racing same-token operation observes it, never a gap.
  */
 async function withRefreshTokenGate<T extends OAuthTokenResponse>(
-  token: string,
+  key: string,
   kind: RefreshOpKind,
   crossKindFailSafe: () => SdkError,
   run: () => Promise<VerifyResult<T>>,
 ): Promise<VerifyResult<T>> {
-  const existing = inflightByToken.get(token);
+  const existing = inflightRefreshes.get(key);
   if (existing) {
     if (existing.kind === kind) {
       return existing.promise as Promise<VerifyResult<T>>;
@@ -113,11 +133,11 @@ async function withRefreshTokenGate<T extends OAuthTokenResponse>(
     return { ok: false, error: crossKindFailSafe() };
   }
   const promise = run();
-  inflightByToken.set(token, { kind, promise });
+  inflightRefreshes.set(key, { kind, promise });
   try {
     return await promise;
   } finally {
-    inflightByToken.delete(token);
+    inflightRefreshes.delete(key);
   }
 }
 
@@ -378,7 +398,8 @@ export async function exchangeCode(
 
 /**
  * Refresh an OAuth token at the `token_endpoint` of the issuer's discovery document (`issuer` is required).
- * Serializes concurrent calls with the same refresh token to prevent nuclear revocation.
+ * Serializes concurrent calls of one client with the same refresh token to prevent nuclear revocation; when their
+ * scopes differ, the first one's scope is asked for.
  * Never throws — returns VerifyResult<OAuthTokenResponse>.
  */
 export async function refreshToken(
@@ -390,7 +411,7 @@ export async function refreshToken(
     }
 
     return await withRefreshTokenGate(
-      options.refreshToken,
+      refreshTokenGateKey(options),
       'refresh',
       () => AUTH_REFRESH_SUPERSEDED_BY_ROTATION(),
       () => executeRefresh(options),
@@ -489,7 +510,7 @@ export async function rotateRefreshKey(
       };
     }
     return await withRefreshTokenGate(
-      options.refreshToken,
+      refreshTokenGateKey(options),
       'rotation',
       () =>
         AUTH_DPOP_ROTATION_DID_NOT_TAKE(
