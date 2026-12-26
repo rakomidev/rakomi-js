@@ -29,7 +29,7 @@
   "packages": [
     {
       "name": "@rakomi/node",
-      "version": "0.26.3",
+      "version": "0.26.4",
       "tagPrefix": "sdk",
       "emittedSymbols": [],
       "fileCount": 47
@@ -1291,7 +1291,7 @@
     },
     {
       "path": "packages/sdk/src/oauth.ts",
-      "sha256": "sha256:2d5244db1e80ab46daf1ad437a7710fc86e9bfb25dd8d889ccb73fe65f056013"
+      "sha256": "sha256:d4f132ce284f2a2252f617dfbcb2c2903e09e3b90fc53df630cdf490c934a53d"
     },
     {
       "path": "packages/sdk/src/organizations.ts",
