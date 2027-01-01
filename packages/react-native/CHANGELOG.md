@@ -1,3 +1,11 @@
+## 0.21.4 — 2027-01-01
+
+- A refresh that fails with `EHOSTUNREACH` or `ENETUNREACH` counts as never sent only when connecting failed. An open connection can report the same codes after the request was written; the refresh token may then have been used, so the lost-answer rule applies.
+- `signOut()` while the device's secure storage does not answer reports `browserSession: 'not_ended'` with `browserReason: 'storage_unavailable'`: the SDK cannot tell whether the session came from the browser. Before, it said `'not_needed'`.
+- A key store or a storage that does not answer for a moment no longer ends the session. When the DPoP prover fails after a restart, or the stored session cannot be read, nothing is sent, the session stays, and the refresh is tried again later. Before, such a session ended with `dpop_key_lost` or `session_kind_unknown`. A DPoP key with another thumbprint still ends it.
+- `REFRESH_FAILED` has a new `reason`, `'storage_unavailable'`: the device's secure storage does not answer now. The session is kept and the refresh is tried again later. The React Native SDK reports it; before, it reported `'network'`. A `switch` over all reasons needs this case.
+- A signing key is used only when its `n`, `e`, `x` and `y` are base64url without padding (RFC 7518 §6). Before, an elliptic-curve key was handed to the platform unchecked, and some platforms skip characters they do not know.
+
 ## 0.21.3 — 2026-12-25
 
 - An RSA signature that is not below the modulus of its key is refused (RFC 8017 §5.2.2). WebKit's WebCrypto accepts such a signature, so in Safari one valid token could be written in more than one way. A token could not be forged with it.

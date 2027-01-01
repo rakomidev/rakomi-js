@@ -17,6 +17,7 @@ import { useBranding } from '../../hooks/use-branding.js';
 import { useTranslation } from '../../hooks/use-translation.js';
 import { AuthErrorBoundary } from '../../internal/auth-error-boundary.js';
 import { applyBranding, hasBrandingStyles } from '../../internal/branding-styles.js';
+import { keepFocusOnPress } from '../../internal/keep-focus-on-press.js';
 import { PasswordInput } from '../../internal/password-input.js';
 import { useBotChallenge } from '../../internal/turnstile.js';
 import { useColorScheme, usePrefersDarkScheme, useRakomiInternals } from '../../internal/use-auth-internals.js';
@@ -445,13 +446,19 @@ function SignInInner(props: SignInProps): React.ReactElement {
   };
 
   const [emailBlurError, setEmailBlurError] = React.useState<string | null>(null);
-  const handleEmailBlur = (e: React.FocusEvent<HTMLInputElement>) => {
-    const val = e.target.value.trim();
-    if (val && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val)) {
-      setEmailBlurError(t('signUp.emailInvalid'));
-    } else {
-      setEmailBlurError(null);
-    }
+  const checkEmail = (value: string): boolean => {
+    const val = value.trim();
+    const valid = !val || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val);
+    setEmailBlurError(valid ? null : t('signUp.emailInvalid'));
+    return valid;
+  };
+  const handleEmailBlur = (e: React.FocusEvent<HTMLInputElement>) => { checkEmail(e.target.value); };
+  /** The forms next to the e-mail field: an address that cannot be right is named there and nothing is sent. */
+  const refuseInvalidEmail = (e: React.FormEvent<HTMLFormElement>): boolean => {
+    if (checkEmail((new FormData(e.currentTarget).get('email') as string | null) ?? '')) return false;
+    e.preventDefault();
+    emailRef.current?.focus();
+    return true;
   };
 
   if (auth.isSignedIn) {
@@ -890,7 +897,7 @@ function SignInInner(props: SignInProps): React.ReactElement {
         ) : null;
 
         const formSection = methods.includes('password') && state.activeMethod !== 'magic_link' && state.activeMethod !== 'email_otp' ? (
-          <form noValidate onSubmit={(e) => void handleEmailPasswordSubmit(e)} data-rakomi-sign-in-form className={cls('form') || undefined} aria-busy={state.loading}>
+          <form noValidate onSubmit={(e) => { if (!refuseInvalidEmail(e)) void handleEmailPasswordSubmit(e); }} data-rakomi-sign-in-form className={cls('form') || undefined} aria-busy={state.loading}>
             <div data-rakomi-field className={cls('field') || undefined}>
               <label htmlFor={`${idPrefix}-sign-in-email`} className={cls('label') || undefined}>{t('signIn.emailLabel')}</label>
               <input
@@ -1022,7 +1029,7 @@ function SignInInner(props: SignInProps): React.ReactElement {
         const alternativeMethods = methods.includes('password') && (methods.includes('magic_link') || methods.includes('email_otp')) ? (
           <div data-rakomi-sign-in-method-switcher className={cls('methodSwitcher') || undefined}>
             {methods.includes('magic_link') && (
-              <form noValidate onSubmit={(e) => { userHasSwitchedRef.current = true; void handleSendMagicLink(e); }}>
+              <form noValidate onSubmit={(e) => { if (refuseInvalidEmail(e)) return; userHasSwitchedRef.current = true; void handleSendMagicLink(e); }}>
                 <input type="hidden" name="email" value={state.email} />
                 <button type="submit" disabled={state.loading || !state.email.trim()} data-rakomi-sign-in-link className={cls('link') || undefined}>
                   {t('signIn.magicLink.send')}
@@ -1030,7 +1037,7 @@ function SignInInner(props: SignInProps): React.ReactElement {
               </form>
             )}
             {methods.includes('email_otp') && (
-              <form noValidate onSubmit={(e) => { userHasSwitchedRef.current = true; void handleSendEmailOtp(e); }}>
+              <form noValidate onSubmit={(e) => { if (refuseInvalidEmail(e)) return; userHasSwitchedRef.current = true; void handleSendEmailOtp(e); }}>
                 <input type="hidden" name="email" value={state.email} />
                 <button type="submit" disabled={state.loading || !state.email.trim()} data-rakomi-sign-in-link className={cls('link') || undefined}>
                   {t('signIn.emailOtp.send')}
@@ -1367,7 +1374,7 @@ function SignInInner(props: SignInProps): React.ReactElement {
   };
 
   return (
-    <div data-rakomi-sign-in-root data-rakomi-card data-rakomi-theme={colorScheme !== 'auto' ? colorScheme : undefined} data-rakomi-branded={hasBrandingStyles(branding) || undefined} className={[cls('root'), className].filter(Boolean).join(' ') || undefined} style={{ ...applyBranding(branding, { explicitScheme: colorScheme, prefersDark: prefersDarkScheme }), ...style }}>
+    <div onMouseDown={keepFocusOnPress} data-rakomi-sign-in-root data-rakomi-card data-rakomi-theme={colorScheme !== 'auto' ? colorScheme : undefined} data-rakomi-branded={hasBrandingStyles(branding) || undefined} className={[cls('root'), className].filter(Boolean).join(' ') || undefined} style={{ ...applyBranding(branding, { explicitScheme: colorScheme, prefersDark: prefersDarkScheme }), ...style }}>
       {logo && isSafeImageSrc(logo.src) ? (
         <img
           src={logo.src}
@@ -1407,7 +1414,7 @@ function SignInInner(props: SignInProps): React.ReactElement {
 
 export function SignIn(props: SignInProps): React.ReactElement {
   return (
-    <AuthErrorBoundary>
+    <AuthErrorBoundary locale={props.locale} translations={props.translations}>
       <SignInInner {...props} />
     </AuthErrorBoundary>
   );

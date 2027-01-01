@@ -1,3 +1,10 @@
+## 0.23.0 — 2027-01-01
+
+- `exchangeAuthCode()` and `refreshAccessToken()` take `onAbandonedTokens`. A `signal` that aborts after the request was sent still ends the call at once, but no longer the request: tokens that arrive later are handed to `onAbandonedTokens`, so the caller can revoke them. The outcome of a refresh cancelled after it was sent is unknown: never send that refresh token again; the user may have to sign in again.
+- A refresh that fails with `EHOSTUNREACH` or `ENETUNREACH` counts as never sent only when connecting failed. An open connection can report the same codes after the request was written; the refresh token may then have been used, so the lost-answer rule applies.
+- `REFRESH_FAILED` has a new `reason`, `'storage_unavailable'`: the device's secure storage does not answer now. The session is kept and the refresh is tried again later. The React Native SDK reports it; before, it reported `'network'`. A `switch` over all reasons needs this case.
+- A signing key is used only when its `n`, `e`, `x` and `y` are base64url without padding (RFC 7518 §6). Before, an elliptic-curve key was handed to the platform unchecked, and some platforms skip characters they do not know.
+
 ## 0.22.3 — 2026-12-25
 
 - The package builds and type-checks with `jose` 6.3. `getKeySet()` of the key cache is typed as the call signature that `jose.jwtVerify` takes; the `jwks()` member that `jose` 6.3 adds to its own resolver is not part of it.

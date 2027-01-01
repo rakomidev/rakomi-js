@@ -5,8 +5,10 @@ import React from 'react';
 import { resolveClassName, useGlobalAppearance } from '../../appearance.js';
 import { useBaasPlans } from '../../hooks/use-baas-plans.js';
 import { useBranding } from '../../hooks/use-branding.js';
+import { useTranslation } from '../../hooks/use-translation.js';
 import { AuthErrorBoundary } from '../../internal/auth-error-boundary.js';
 import { applyBranding } from '../../internal/branding-styles.js';
+import { formatDays, useBillingLocale } from './billing-locale.js';
 import type { PricingTableProps } from './types.js';
 
 function PricingTableInner(props: PricingTableProps): React.ReactElement {
@@ -15,12 +17,15 @@ function PricingTableInner(props: PricingTableProps): React.ReactElement {
     className,
     style,
     locale,
+    translations,
     currentPlanId,
     recommendedPlanId,
     emptyContent,
     onSelectPlan,
   } = props;
 
+  const t = useTranslation(locale, undefined, translations);
+  const intlLocale = useBillingLocale(locale);
   const { branding } = useBranding();
   const brandingStyle = applyBranding(branding);
   const globalAppearance = useGlobalAppearance();
@@ -28,12 +33,12 @@ function PricingTableInner(props: PricingTableProps): React.ReactElement {
 
   const { plans, isLoading, error } = useBaasPlans({ tenantSlug });
 
-  const formatPrice = (priceCents: number, currency: string, interval: string): string => {
-    const formatted = new Intl.NumberFormat(locale ?? 'en', {
+  const formatPrice = (priceCents: number, currency: string, interval: 'month' | 'year'): string => {
+    const price = new Intl.NumberFormat(intlLocale, {
       style: 'currency',
       currency: currency.toUpperCase(),
     }).format(priceCents / 100);
-    return `${formatted}/${interval}`;
+    return t(interval === 'year' ? 'billing.pricing.perYear' : 'billing.pricing.perMonth', { price });
   };
 
   if (isLoading) {
@@ -56,7 +61,7 @@ function PricingTableInner(props: PricingTableProps): React.ReactElement {
         style={{ ...brandingStyle, ...style }}
         className={cls('root') || className}
       >
-        <p data-rakomi-error>Failed to load plans</p>
+        <p data-rakomi-error>{t('billing.pricing.loadFailed')}</p>
       </div>
     );
   }
@@ -68,7 +73,7 @@ function PricingTableInner(props: PricingTableProps): React.ReactElement {
         style={{ ...brandingStyle, ...style }}
         className={cls('root') || className}
       >
-        {emptyContent ?? <p>No plans available</p>}
+        {emptyContent ?? <p>{t('billing.pricing.empty')}</p>}
       </div>
     );
   }
@@ -89,19 +94,23 @@ function PricingTableInner(props: PricingTableProps): React.ReactElement {
             <li
               key={plan.id}
               role="listitem"
-              aria-label={`${plan.name} plan, ${formattedPrice}`}
+              aria-label={t('billing.pricing.planLabel', { name: plan.name, price: formattedPrice })}
               data-rakomi-plan-card
               data-current={isCurrent || undefined}
               data-recommended={isRecommended || undefined}
             >
               {isRecommended && (
-                <span data-rakomi-badge-popular aria-label="Most popular plan">Most Popular</span>
+                <span data-rakomi-badge-popular aria-label={t('billing.pricing.popularLabel')}>
+                  {t('billing.pricing.popular')}
+                </span>
               )}
               <h3>{plan.name}</h3>
               <p data-rakomi-price>{formattedPrice}</p>
               <p data-rakomi-currency>{plan.currency.toUpperCase()}</p>
               {plan.trial_days != null && plan.trial_days > 0 && (
-                <p data-rakomi-trial>{plan.trial_days}-day free trial</p>
+                <p data-rakomi-trial>
+                  {t('billing.pricing.trial', { duration: formatDays(intlLocale, plan.trial_days) })}
+                </p>
               )}
               {plan.features != null && plan.features.length > 0 && (
                 <ul>
@@ -126,7 +135,7 @@ function PricingTableInner(props: PricingTableProps): React.ReactElement {
                   }
                 }}
               >
-                {isCurrent ? 'Current Plan' : 'Subscribe'}
+                {isCurrent ? t('billing.pricing.currentPlan') : t('billing.pricing.subscribe')}
               </button>
             </li>
           );
@@ -138,7 +147,7 @@ function PricingTableInner(props: PricingTableProps): React.ReactElement {
 
 export function PricingTable(props: PricingTableProps): React.ReactElement {
   return (
-    <AuthErrorBoundary>
+    <AuthErrorBoundary locale={props.locale} translations={props.translations}>
       <PricingTableInner {...props} />
     </AuthErrorBoundary>
   );

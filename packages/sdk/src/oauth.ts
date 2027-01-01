@@ -27,6 +27,7 @@ import {
   RakomiError,
 } from './errors.js';
 import { isEpochSeconds } from './internal/auth-time.js';
+import { AwaitedRequest, type RequestCallers } from './internal/awaited-request.js';
 import { discoveryOriginFor } from './internal/issuer.js';
 import { type DiscoveryRequestOptions, resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
 import { redirectUriShapeError } from './internal/redirect-uri.js';
@@ -90,9 +91,14 @@ const DEFAULT_SCOPE = 'openid profile email';
 type RefreshOpKind = 'refresh' | 'rotation';
 interface InflightRefreshOp {
   kind: RefreshOpKind;
-  promise: Promise<VerifyResult<OAuthTokenResponse>>;
+  request: AwaitedRequest<OAuthTokenResponse>;
 }
 const inflightRefreshes = new Map<string, InflightRefreshOp>();
+/**
+ * The rotation in flight of each session. A session rotates its key once at a time (one new key, one swap). Ordinary
+ * refreshes take no part: they use the old key and never make a second one.
+ */
+const inflightRotations = new WeakMap<DpopSession, AwaitedRequest<OAuthTokenResponse>>();
 
 /**
  * The map serves every client of the process, and the server binds a refresh token to the client it was issued to
@@ -114,31 +120,49 @@ function refreshTokenGateKey(options: {
 }
 
 /**
- * Run a refresh_token-consuming operation under the gate, `key` from {@link refreshTokenGateKey}. Same-kind
- * concurrency coalesces; cross-kind concurrency fails-safe on the loser (no second
+ * Run a refresh_token-consuming operation under the gate, keyed by {@link refreshTokenGateKey}. Same-kind
+ * concurrency coalesces (each caller's `signal` ends its own wait only); cross-kind
+ * concurrency fails-safe on the loser (no second
  * spend). The gate entry is registered SYNCHRONOUSLY before the first async
  * signing (TOCTOU pin) so a racing same-token operation observes it, never a gap.
  */
 async function withRefreshTokenGate<T extends OAuthTokenResponse>(
-  key: string,
+  options: OAuthRefreshOptions | OAuthRotateOptions,
   kind: RefreshOpKind,
   crossKindFailSafe: () => SdkError,
-  run: () => Promise<VerifyResult<T>>,
+  run: (callers: RequestCallers) => Promise<VerifyResult<T>>,
+  session?: DpopSession,
 ): Promise<VerifyResult<T>> {
+  const key = refreshTokenGateKey(options);
+  const cancelled = (sent: boolean): { ok: false; error: SdkError } => ({
+    ok: false,
+    error: sent ? AUTH_REFRESH_OUTCOME_UNKNOWN('cancelled') : OAUTH_NETWORK_ERROR(CANCELLED_MESSAGE),
+  });
   const existing = inflightRefreshes.get(key);
-  if (existing) {
+  if (existing && !existing.request.stopped()) {
     if (existing.kind === kind) {
-      return existing.promise as Promise<VerifyResult<T>>;
+      return (existing.request as unknown as AwaitedRequest<T>).wait(options.signal, cancelled);
     }
     return { ok: false, error: crossKindFailSafe() };
   }
-  const promise = run();
-  inflightRefreshes.set(key, { kind, promise });
-  try {
-    return await promise;
-  } finally {
-    inflightRefreshes.delete(key);
+  const rotating = session && inflightRotations.get(session);
+  if (rotating && !rotating.stopped()) {
+    return (rotating as unknown as AwaitedRequest<T>).wait(options.signal, () => cancelled(false));
   }
+  const request = new AwaitedRequest<T>(options.signal !== undefined, (tokens) =>
+    revokeAbandoned(options, options.clientId!, tokens),
+  );
+  const entry: InflightRefreshOp = { kind, request: request as unknown as AwaitedRequest<OAuthTokenResponse> };
+  inflightRefreshes.set(key, entry);
+  if (session) inflightRotations.set(session, entry.request);
+  const forget = (): void => {
+    if (inflightRefreshes.get(key) === entry) inflightRefreshes.delete(key);
+    if (session && inflightRotations.get(session) === entry.request) inflightRotations.delete(session);
+  };
+  request.answer.then(forget, forget);
+  const mine = request.wait(options.signal, cancelled);
+  request.start(run);
+  return mine;
 }
 
 /** Throws `oauth/invalid_request` for a redirect URI no OAuth client can register. */
@@ -328,6 +352,18 @@ export function generateNonce(): string {
 export async function exchangeCode(
   options: OAuthExchangeOptions,
 ): Promise<VerifyResult<OAuthTokenResponse>> {
+  const request = new AwaitedRequest<OAuthTokenResponse>(options.signal !== undefined, (tokens) =>
+    revokeAbandoned(options, options.clientId!, tokens),
+  );
+  const mine = request.wait(options.signal, () => ({ ok: false, error: OAUTH_NETWORK_ERROR(CANCELLED_MESSAGE) }));
+  request.start((callers) => sendCodeExchange(options, callers));
+  return mine;
+}
+
+async function sendCodeExchange(
+  options: OAuthExchangeOptions,
+  callers: RequestCallers,
+): Promise<VerifyResult<OAuthTokenResponse>> {
   try {
     const clientId = options.clientId;
     const clientSecret = options.clientSecret;
@@ -339,12 +375,12 @@ export async function exchangeCode(
     const idTokenCheck = idTokenCheckOf(options, clientId);
 
     const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
-    const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint', discoveryRequestOf(options));
+    const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint', discoveryRequestOf(options, callers.signal));
     if (!tokenEndpoint.ok) return tokenEndpoint;
     const issuer = options.issuer!;
     const resources = resourceValues(options.resource);
     if ('refusal' in resources) throw new RakomiError(OAUTH_INVALID_REQUEST(resources.refusal));
-    const transport = transportOf(options, ISSUER_REQUEST_TIMEOUT_MS);
+    const transport = { ...transportOf(options, ISSUER_REQUEST_TIMEOUT_MS), callers };
     const params: Record<string, string> = {
       grant_type: 'authorization_code',
       code: options.code,
@@ -411,10 +447,10 @@ export async function refreshToken(
     }
 
     return await withRefreshTokenGate(
-      refreshTokenGateKey(options),
+      options,
       'refresh',
       () => AUTH_REFRESH_SUPERSEDED_BY_ROTATION(),
-      () => executeRefresh(options),
+      (callers) => executeRefresh(options, callers),
     );
   } catch (err) {
     if (err instanceof RakomiError) {
@@ -458,10 +494,8 @@ export async function refreshAgentToken(
   if (!result.ok) return result;
   const { access_token, token_type, expires_in, refresh_token, scope } = result.data;
   if (typeof refresh_token !== 'string' || refresh_token.length === 0) {
-    return {
-      ok: false,
-      error: OAUTH_NETWORK_ERROR('The token response carried no successor refresh token'),
-    };
+    revokeAbandoned(options, options.clientId, { access_token });
+    return { ok: false, error: AUTH_REFRESH_OUTCOME_UNKNOWN('unusable') };
   }
   return {
     ok: true,
@@ -510,13 +544,14 @@ export async function rotateRefreshKey(
       };
     }
     return await withRefreshTokenGate(
-      refreshTokenGateKey(options),
+      options,
       'rotation',
       () =>
         AUTH_DPOP_ROTATION_DID_NOT_TAKE(
           'A concurrent ordinary refresh is consuming this refresh token; the rotation was not sent. Retry the rotation with the rotated refresh token.',
         ),
-      () => session.runExclusiveRotation(() => executeRotation(options, session)),
+      (callers) => executeRotation(options, session, callers),
+      session,
     );
   } catch (err) {
     if (err instanceof RakomiError) {
@@ -541,7 +576,7 @@ interface CachedClientCredentialsToken {
 }
 
 const clientCredentialsCache = new Map<string, CachedClientCredentialsToken>();
-const clientCredentialsInFlight = new Map<string, Promise<VerifyResult<OAuthTokenResponse>>>();
+const clientCredentialsInFlight = new Map<string, AwaitedRequest<OAuthTokenResponse>>();
 
 function clientCredentialsKey(
   baseUrl: string,
@@ -563,8 +598,9 @@ function clientCredentialsKey(
  * The token is cached per client, scope and `resource`, and served from the cache until 30 seconds
  * (or half of its life, for a token that lives less than a minute) before it ends; then the next
  * call asks for a new one. Concurrent calls for the same key share one request. A failed request is
- * never cached: the next call sends a new one. The first caller's `signal`, `timeoutMs` and `fetch`
- * govern a shared request. `expires_in` of a cached token is the time it has left.
+ * never cached: the next call sends a new one. The first caller's `timeoutMs` and `fetch` govern a
+ * shared request; a caller's `signal` ends that caller's wait only, and a request already sent goes on
+ * for the others and for the cache. `expires_in` of a cached token is the time it has left.
  *
  * The request has a time limit (`timeoutMs`, default 10 000) and never throws: a failure is
  * `{ ok: false }` with `oauth/network_error` for a timeout or a transport failure.
@@ -590,15 +626,20 @@ export async function clientCredentials(options: ClientCredentialsOptions): Prom
       clientCredentialsCache.delete(key);
     }
     const shared = clientCredentialsInFlight.get(key);
-    if (shared !== undefined) return await shared;
+    const cancelled = (): { ok: false; error: SdkError } => ({ ok: false, error: OAUTH_NETWORK_ERROR(CANCELLED_MESSAGE) });
+    if (shared !== undefined && !shared.stopped()) return await shared.wait(options.signal, cancelled);
 
-    const request = requestClientCredentials(options, clientId, clientSecret, scope, resources.values, baseUrl, key);
+    const request = new AwaitedRequest<OAuthTokenResponse>(options.signal !== undefined, () => undefined);
     clientCredentialsInFlight.set(key, request);
-    try {
-      return await request;
-    } finally {
-      clientCredentialsInFlight.delete(key);
-    }
+    const forget = (): void => {
+      if (clientCredentialsInFlight.get(key) === request) clientCredentialsInFlight.delete(key);
+    };
+    request.answer.then(forget, forget);
+    const mine = request.wait(options.signal, cancelled);
+    request.start((callers) =>
+      requestClientCredentials(options, clientId, clientSecret, scope, resources.values, baseUrl, key, callers),
+    );
+    return await mine;
   } catch (err) {
     if (err instanceof RakomiError) {
       return { ok: false, error: { code: err.code, message: err.message, suggestion: err.suggestion, docs_url: err.docs_url } };
@@ -616,12 +657,13 @@ async function requestClientCredentials(
   resources: readonly string[],
   baseUrl: string,
   key: string,
+  callers: RequestCallers,
 ): Promise<VerifyResult<OAuthTokenResponse>> {
   try {
-    const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint', discoveryRequestOf(options));
+    const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint', discoveryRequestOf(options, callers.signal));
     if (!tokenEndpoint.ok) return tokenEndpoint;
     const issuer = options.issuer!;
-    const transport = transportOf(options, ISSUER_REQUEST_TIMEOUT_MS);
+    const transport = { ...transportOf(options, ISSUER_REQUEST_TIMEOUT_MS), callers };
     const body = new URLSearchParams({
       grant_type: 'client_credentials',
       client_id: clientId,
@@ -653,7 +695,7 @@ async function requestClientCredentials(
 }
 
 /**
- * Run the rotation ceremony INSIDE the session's single-flight latch. Builds both
+ * Run the rotation ceremony, one at a time per session. Builds both
  * proofs (call-scoped incoming prover), sends the dual-header request, does the
  * single bounded nonce retry REUSING the incoming prover (no second keygen), and
  * finalizes via the master invariant. Never throws.
@@ -661,12 +703,13 @@ async function requestClientCredentials(
 async function executeRotation(
   options: OAuthRotateOptions,
   session: DpopSession,
+  callers: RequestCallers,
 ): Promise<VerifyResult<RotationTokenResponse>> {
   const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
-  const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint', discoveryRequestOf(options));
+  const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint', discoveryRequestOf(options, callers.signal));
   if (!tokenEndpoint.ok) return tokenEndpoint;
   const issuer = options.issuer!;
-  const transport = transportOf(options, REFRESH_REQUEST_TIMEOUT_MS, REFRESH_REQUEST_TIMEOUT_MS);
+  const transport = { ...transportOf(options, REFRESH_REQUEST_TIMEOUT_MS, REFRESH_REQUEST_TIMEOUT_MS), callers };
   const params: Record<string, string> = {
     grant_type: 'refresh_token',
     refresh_token: options.refreshToken,
@@ -706,7 +749,9 @@ async function executeRotation(
   }
 
   endUnusableAnswer(issuer, baseUrl, outcome, options.clientId!, options.clientSecret, transport.fetch);
-  return finalizeRotation(outcome, session, proofs.incoming, proofs.newJkt);
+  return finalizeRotation(outcome, session, proofs.incoming, proofs.newJkt, (tokens) =>
+    revokeAbandoned(options, options.clientId!, tokens),
+  );
 }
 
 /**
@@ -722,6 +767,7 @@ async function finalizeRotation(
   session: DpopSession,
   incoming: import('./dpop.js').DpopProver,
   newJkt: string,
+  endTokens: (tokens: OAuthTokenResponse) => void,
 ): Promise<VerifyResult<RotationTokenResponse>> {
   if (!outcome.result.ok) {
     return mapRotationError(outcome);
@@ -733,6 +779,7 @@ async function finalizeRotation(
     if (committed) {
       return { ok: true, data: { ...data, rotated: true } };
     }
+    endTokens(data);
     return { ok: false, error: AUTH_DPOP_ROTATION_DID_NOT_TAKE('Local bound-key invariant prevented the swap') };
   }
   await session.observeTokenType(data.token_type, true);
@@ -751,7 +798,14 @@ function mapRotationError(outcome: TokenRequestOutcome): { ok: false; error: Sdk
   if (outcome.errorReason === 'rotation_noop') {
     return { ok: false, error: AUTH_DPOP_ROTATION_NOOP() };
   }
-  const mapped = remapRefreshError(outcome.result);
+  if (!outcome.result.ok) {
+    const { error } = outcome.result;
+    if (TRANSPORT_FAILURES.has(error)) return { ok: false, error: AUTH_REFRESH_OUTCOME_UNKNOWN('network') };
+    if (error.code === 'oauth/temporarily_unavailable' && error.status !== undefined && isRefreshRetryOnceStatus(error.status)) {
+      return { ok: false, error: AUTH_REFRESH_OUTCOME_UNKNOWN(error.status) };
+    }
+  }
+  const mapped = remapRefreshError(outcome);
   return mapped.ok
     ? { ok: false, error: OAUTH_NETWORK_ERROR('Unexpected success on the rotation error path') }
     : mapped;
@@ -784,9 +838,10 @@ function decodeCnfJkt(accessToken: string): string | undefined {
  */
 async function executeRefresh(
   options: OAuthRefreshOptions,
+  callers: RequestCallers,
 ): Promise<VerifyResult<OAuthTokenResponse>> {
   const outcome = await refreshWithOneImmediateRetry({
-    send: () => executeRefreshOnce(options),
+    send: () => executeRefreshOnce(options, callers),
     retryOnceTrigger: (r) => {
       if (r.ok) return undefined;
       if (TRANSPORT_FAILURES.has(r.error)) return 'network';
@@ -795,7 +850,7 @@ async function executeRefresh(
         : undefined;
     },
     isSettled: (r) => r.ok || r.error.code === 'auth/invalid_refresh_token' || r.error.code === 'auth/invalid_dpop_proof',
-    cancelled: (r) => !r.ok && CANCELLED_AFTER_SEND.has(r.error),
+    cancelled: () => !callers.wanted(),
   });
   if (outcome.uncertainAfter !== undefined) {
     return { ok: false, error: AUTH_REFRESH_OUTCOME_UNKNOWN(outcome.uncertainAfter) };
@@ -810,12 +865,13 @@ async function executeRefresh(
  */
 async function executeRefreshOnce(
   options: OAuthRefreshOptions,
+  callers: RequestCallers,
 ): Promise<VerifyResult<OAuthTokenResponse>> {
   const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
-  const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint', discoveryRequestOf(options));
+  const tokenEndpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint', discoveryRequestOf(options, callers.signal));
   if (!tokenEndpoint.ok) return tokenEndpoint;
   const issuer = options.issuer!;
-  const transport = transportOf(options, REFRESH_REQUEST_TIMEOUT_MS, REFRESH_REQUEST_TIMEOUT_MS);
+  const transport = { ...transportOf(options, REFRESH_REQUEST_TIMEOUT_MS, REFRESH_REQUEST_TIMEOUT_MS), callers };
   const session = options.dpop;
   const resources = resourceValues(options.resource);
   if ('refusal' in resources) return { ok: false, error: OAUTH_INVALID_REQUEST(resources.refusal) };
@@ -841,7 +897,7 @@ async function executeRefreshOnce(
     if (session && outcome.result.ok) {
       await session.observeTokenType(outcome.result.data.token_type, false);
     }
-    return remapRefreshError(outcome.result);
+    return remapRefreshError(outcome);
   }
 
   const proof = await resolveRefreshProof(session!, tokenEndpoint.data);
@@ -860,14 +916,14 @@ async function executeRefreshOnce(
     if (retryOutcome.result.ok) {
       await session!.observeTokenType(retryOutcome.result.data.token_type, true);
     }
-    return remapRefreshError(retryOutcome.result);
+    return remapRefreshError(retryOutcome);
   }
 
   endUnusableAnswer(issuer, baseUrl, outcome, options.clientId!, options.clientSecret, transport.fetch);
   if (outcome.result.ok) {
     await session!.observeTokenType(outcome.result.data.token_type, true);
   }
-  return remapRefreshError(outcome.result);
+  return remapRefreshError(outcome);
 }
 
 /**
@@ -928,7 +984,8 @@ async function settledWithin(work: Promise<unknown>, ms: number): Promise<void> 
 }
 
 /**
- * RFC 7009 revocation of tokens the caller never receives (a sign-in refused for its ID token, an unusable answer), at the issuer's
+ * RFC 7009 revocation of tokens the caller never receives (a sign-in refused for its ID token, an
+ * unusable answer, a cancelled wait), at the issuer's
  * `revocation_endpoint` (RFC 8414 discovery, the document's `issuer` equal to `issuer`): the refresh
  * token, then the access token, each with its `token_type_hint` and the client's own authentication.
  * Never rejects. Nothing is revoked when the document cannot be read, names another issuer, names
@@ -1113,6 +1170,18 @@ function endUnusableAnswer(
 }
 
 /**
+ * End, without waiting, the tokens of an answer the caller does not get (every caller had cancelled, or the
+ * SDK cannot use it): nobody else has them, so left alone they would stay valid until they expire.
+ */
+export function revokeAbandoned(
+  options: { issuer?: string; baseUrl?: string; clientSecret?: string; fetch?: typeof globalThis.fetch },
+  clientId: string,
+  tokens: { refresh_token?: string; access_token?: string },
+): void {
+  void revokeAtIssuer(options.issuer!, options.baseUrl ?? DEFAULT_BASE_URL, tokens, clientId, options.clientSecret, options.fetch);
+}
+
+/**
  * Resolve a refresh proof string from the session prover. Returns `null` (NOT a
  * malformed/empty header) when the signer throws or yields a falsy value — the
  * caller maps that to `auth/dpop_prover_unavailable` (never a silent Bearer
@@ -1134,15 +1203,13 @@ async function resolveRefreshProof(session: DpopSession, tokenEndpoint: string, 
  * a caller can tell a recoverable proof problem from a genuine revocation.
  * exchangeCode keeps `oauth/invalid_grant`
  * (an invalid authorization code is a different failure).
+ * A success the SDK cannot use has used the refresh token up: never `oauth/network_error`, which reads as
+ * "send the same token again".
  */
-function remapRefreshError(
-  result: VerifyResult<OAuthTokenResponse>,
-): VerifyResult<OAuthTokenResponse> {
+function remapRefreshError({ result, unusableAnswer }: TokenRequestOutcome): VerifyResult<OAuthTokenResponse> {
+  if (unusableAnswer) return { ok: false, error: AUTH_REFRESH_OUTCOME_UNKNOWN('unusable') };
   if (!result.ok && result.error.code === 'oauth/invalid_grant') {
     return { ok: false, error: AUTH_INVALID_REFRESH_TOKEN(result.error.message) };
-  }
-  if (!result.ok && CANCELLED_AFTER_SEND.has(result.error)) {
-    return { ok: false, error: AUTH_REFRESH_OUTCOME_UNKNOWN('cancelled') };
   }
   return result;
 }
@@ -1173,6 +1240,8 @@ interface TokenRequestOutcome {
    * would otherwise flatten to `invalid_request`.
    */
   errorReason?: string;
+  /** A whole 2xx answer arrived and the SDK cannot use it. */
+  unusableAnswer?: true;
   /**
    * The refresh token of a 2xx answer the SDK cannot use (no usable access token or `expires_in`):
    * the server issued or rotated to it, so it is ended (see {@link endUnusableAnswer}).
@@ -1215,20 +1284,18 @@ function wwwAuthenticateHasError(headerValue: string | null, error: string): boo
  */
 const TRANSPORT_FAILURES = new WeakSet<object>();
 
-/**
- * The `oauth/network_error` objects of a request the caller cancelled AFTER it was sent: the server may have rotated
- * the refresh token, so a refresh reports `auth/refresh_outcome_unknown` for it (never retried). A cancellation before
- * the send is a plain `oauth/network_error` and sends nothing.
- */
-const CANCELLED_AFTER_SEND = new WeakSet<object>();
+const CANCELLED_MESSAGE = 'The request was cancelled by the caller';
 
 /**
  * The caller's signal also cancels the discovery read before the request, and the caller's `fetch` sends
  * it (its time limit stays the discovery default).
  */
-function discoveryRequestOf(options: TokenEndpointRequestOptions): DiscoveryRequestOptions {
+function discoveryRequestOf(
+  options: TokenEndpointRequestOptions,
+  signal: AbortSignal | undefined = options.signal,
+): DiscoveryRequestOptions {
   return {
-    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    ...(signal !== undefined ? { signal } : {}),
     ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
   };
 }
@@ -1249,16 +1316,11 @@ function transportOf(options: TokenEndpointRequestOptions, fallbackMs: number, m
 }
 
 /**
- * The error of a request that got no complete answer: cancelled by the caller (never retried), timed
- * out, or a transport failure. A timeout or failure after the request left may have consumed a
+ * The error of a request that got no complete answer: timed out, or a transport failure. A timeout
+ * or failure after the request left may have consumed a
  * refresh token, so it is marked for the one immediate retry.
  */
 function noAnswerError(err: unknown, control: ReturnType<typeof requestSignal>): SdkError {
-  if (control.cancelledByCaller()) {
-    const error = OAUTH_NETWORK_ERROR('The request was cancelled by the caller');
-    CANCELLED_AFTER_SEND.add(error);
-    return error;
-  }
   if (control.timedOut()) {
     const error = OAUTH_NETWORK_ERROR(`The token endpoint did not answer within ${control.timeoutMs} ms`);
     TRANSPORT_FAILURES.add(error);
@@ -1270,17 +1332,17 @@ function noAnswerError(err: unknown, control: ReturnType<typeof requestSignal>):
 }
 
 async function tokenRequest(
-  transport: TokenTransport,
+  transport: TokenTransport & { callers: RequestCallers },
   tokenEndpoint: string,
   body: URLSearchParams,
   dpopProof?: string,
   dpopRotateProof?: string,
 ): Promise<TokenRequestOutcome> {
-  const control = requestSignal(transport.signal, transport.timeoutMs);
   const fetchImpl = transport.fetch ?? fetch;
-  if (control.cancelledByCaller()) {
-    return { result: { ok: false, error: OAUTH_NETWORK_ERROR('The request was cancelled by the caller') } };
+  if (!transport.callers.beforeSend()) {
+    return { result: { ok: false, error: OAUTH_NETWORK_ERROR(CANCELLED_MESSAGE) } };
   }
+  const control = requestSignal(undefined, transport.timeoutMs);
   let response: Response;
   try {
     response = await fetchImpl(tokenEndpoint, {
@@ -1293,6 +1355,7 @@ async function tokenRequest(
   } catch (err) {
     return { result: { ok: false, error: noAnswerError(err, control) } };
   }
+  if (!response.ok && response.status < 500) transport.callers.refused();
 
   let json: unknown;
   try {
@@ -1300,11 +1363,13 @@ async function tokenRequest(
   } catch (err) {
     if (control.signal.aborted) {
       if (!response.ok && response.status < 500) {
-        const message = control.cancelledByCaller()
-          ? 'The request was cancelled by the caller'
-          : `The token endpoint did not answer within ${control.timeoutMs} ms`;
-        return { result: { ok: false, error: OAUTH_NETWORK_ERROR(message) } };
+        return {
+          result: { ok: false, error: OAUTH_NETWORK_ERROR(`The token endpoint did not answer within ${control.timeoutMs} ms`) },
+        };
       }
+      return { result: { ok: false, error: noAnswerError(err, control) } };
+    }
+    if (response.ok && (err as { name?: unknown } | null)?.name !== 'SyntaxError') {
       return { result: { ok: false, error: noAnswerError(err, control) } };
     }
     json = undefined;
@@ -1321,9 +1386,10 @@ async function tokenRequest(
     };
   }
 
-  if (json === undefined) {
+  if (typeof json !== 'object' || json === null) {
     return {
       result: { ok: false, error: OAUTH_NETWORK_ERROR('Invalid JSON response from token endpoint') },
+      ...(response.ok ? { unusableAnswer: true } : {}),
     };
   }
 
@@ -1377,6 +1443,7 @@ async function tokenRequest(
 
   const data = json as Record<string, unknown>;
   const unusable = {
+    unusableAnswer: true as const,
     ...(typeof data.refresh_token === 'string' && data.refresh_token.length > 0 ? { unusableAnswerRefreshToken: data.refresh_token } : {}),
     ...(typeof data.access_token === 'string' && data.access_token.length > 0 ? { unusableAnswerAccessToken: data.access_token } : {}),
   };

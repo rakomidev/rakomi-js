@@ -240,5 +240,5 @@ export {
 } from './oauth/refresh-retry.js';
 export { canonicalResourceIndicator, MAX_RESOURCE_INDICATOR_LENGTH, RESOURCE_INDICATOR_REFUSAL } from './oauth/resource.js';
 export { consumeState, type IssuedState, issueState, timingSafeStringEqual } from './oauth/state.js';
-export type { ExchangeAuthCodeInput, TokenExchangeResult } from './oauth/token-exchange.js';
+export type { AbandonedTokens, ExchangeAuthCodeInput, TokenExchangeResult, TokenRequestOptions } from './oauth/token-exchange.js';
 export { exchangeAuthCode, refreshAccessToken, refreshErrorCodeOf } from './oauth/token-exchange.js';

@@ -266,19 +266,27 @@ export const AUTH_INVALID_REFRESH_TOKEN = (detail?: string) =>
  * The refresh outcome is unknown: the token endpoint answered a 5xx other than 503 and 521–523 —
  * after which the server may already have rotated the refresh token — or no response arrived, and
  * the SDK's one immediate retry did not settle it (another 5xx, a 503, a 429, a network failure), or
- * the first failure arrived too late for a retry to be safe. `status` is the first 5xx; it is absent
- * when the first request got no response.
+ * the first failure arrived too late for a retry to be safe; or it answered with a success the SDK
+ * cannot use, after which the refresh token is used up. `status` is the first 5xx; it is absent
+ * otherwise. A key rotation is never retried.
  * App action: end the session and start a full re-authentication (login) flow. Do NOT present
  * this refresh token again, now or later — if the server did rotate it, a later use is a reuse,
  * and a reuse revokes every session of the user.
  */
-export const AUTH_REFRESH_OUTCOME_UNKNOWN = (trigger: number | 'network' | 'cancelled'): SdkError => {
+export const AUTH_REFRESH_OUTCOME_UNKNOWN = (trigger: number | 'network' | 'cancelled' | 'unusable'): SdkError => {
   const suggestion =
     'The session may already have been rotated. Do not send this refresh token again — start a full re-authentication (login) flow.';
   if (trigger === 'cancelled') {
     return createError(
       'auth/refresh_outcome_unknown',
-      'The request was cancelled after it was sent: the token endpoint may already have rotated the refresh token',
+      'The request was cancelled when it may already have been sent: the token endpoint may have rotated the refresh token',
+      suggestion,
+    );
+  }
+  if (trigger === 'unusable') {
+    return createError(
+      'auth/refresh_outcome_unknown',
+      'The token endpoint answered with a success the SDK cannot use: the refresh token is used up',
       suggestion,
     );
   }

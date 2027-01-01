@@ -14,7 +14,7 @@ import { parseTokenEndpointError, unreadableRefreshResponseError } from './error
 import { browserOfflineBeforeSend, isRequestNeverSent } from './refresh-retry.js';
 import { canonicalResourceIndicator } from './resource.js';
 
-export interface ExchangeAuthCodeInput extends RequestBoundOptions {
+export interface ExchangeAuthCodeInput extends TokenRequestOptions {
   http: HttpClient;
   tokenEndpoint: string;
   code: string;
@@ -66,13 +66,96 @@ export type TokenExchangeResult =
       unusableAnswerAccessToken?: string;
     };
 
-export async function exchangeAuthCode(input: ExchangeAuthCodeInput): Promise<TokenExchangeResult> {
-  const bound = boundRequest(input);
-  try {
-    return await exchangeAuthCodeBounded(input, bound);
-  } finally {
+/** What a caller of a token request may pass besides the grant. */
+export interface TokenRequestOptions extends RequestBoundOptions {
+  /**
+   * Ends the call at once; nothing is retried. A request already sent goes on under its own time limit, because the
+   * server may have issued tokens by then: see `onAbandonedTokens`. After a refresh that was already sent, the outcome
+   * is unknown: never send that refresh token again; the user may have to sign in again.
+   */
+  signal?: AbortSignal;
+  /**
+   * Called with the tokens of an answer that came after `signal` had ended the call. Nobody else has them: revoke
+   * them (RFC 7009), or they stay valid until they expire. What it throws or rejects with is ignored.
+   */
+  onAbandonedTokens?: (tokens: AbandonedTokens) => unknown;
+}
+
+export interface AbandonedTokens {
+  refreshToken?: string;
+  accessToken?: string;
+}
+
+/** What is known of a request while it runs: the status of an answer that refused the grant or failed. */
+interface RequestProgress {
+  failedStatus?: number;
+}
+
+/**
+ * Run one token request for a caller that may cancel. `signal` ends the caller's wait with `cancelled`, never the
+ * request: the tokens of an answer that comes later go to `onAbandonedTokens`.
+ */
+async function releasable(
+  input: TokenRequestOptions,
+  bound: RequestBound,
+  run: (progress: RequestProgress) => Promise<TokenExchangeResult>,
+  cancelled: (sent: boolean, failedStatus?: number) => TokenExchangeResult,
+): Promise<TokenExchangeResult> {
+  const { signal } = input;
+  if (signal?.aborted === true) {
     bound.dispose();
+    return cancelled(false);
   }
+  const progress: RequestProgress = {};
+  const send = (): Promise<TokenExchangeResult> => run(progress).finally(() => bound.dispose());
+  if (signal === undefined) return send();
+  return new Promise((resolve, reject) => {
+    let released = false;
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled) return;
+      released = true;
+      resolve(cancelled(true, progress.failedStatus));
+    };
+    const settle = (): void => {
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    send().then(
+      (result) => {
+        settle();
+        if (!released) {
+          resolve(result);
+          return;
+        }
+        const refreshToken = result.ok ? result.tokens.refresh_token : result.unusableAnswerRefreshToken;
+        const accessToken = result.ok ? result.tokens.access_token : result.unusableAnswerAccessToken;
+        if (!refreshToken && !accessToken) return;
+        const tokens = { ...(refreshToken ? { refreshToken } : {}), ...(accessToken ? { accessToken } : {}) };
+        new Promise((done) => done(input.onAbandonedTokens?.(tokens))).catch(() => undefined);
+      },
+      (err: unknown) => {
+        settle();
+        reject(err);
+      },
+    );
+  });
+}
+
+/** The request's own time limit; the caller's signal takes no part in it ({@link releasable}). */
+function limitOf(input: TokenRequestOptions): RequestBoundOptions {
+  return input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {};
+}
+
+export async function exchangeAuthCode(input: ExchangeAuthCodeInput): Promise<TokenExchangeResult> {
+  const bound = boundRequest(limitOf(input));
+  return releasable(
+    input,
+    bound,
+    () => exchangeAuthCodeBounded(input, bound),
+    () => ({ ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message: 'request cancelled' } }),
+  );
 }
 
 async function exchangeAuthCodeBounded(input: ExchangeAuthCodeInput, bound: RequestBound): Promise<TokenExchangeResult> {
@@ -88,7 +171,6 @@ async function exchangeAuthCodeBounded(input: ExchangeAuthCodeInput, bound: Requ
     client_id: input.clientId,
   });
   if (resource !== undefined) body.set('resource', resource);
-  if (bound.cancelledByCaller()) return { ok: false, error: { code: 'CODE_EXCHANGE_FAILED', message: 'request cancelled' } };
   let response: Response;
   try {
     response = await bound.guard(
@@ -160,16 +242,15 @@ export function refreshErrorCodeOf(body: unknown): string | undefined {
 
 /**
  * The transport failure of a refresh request: `status` is the answer already received (a 4xx or 5xx whose body
- * could not be read), `cancelled` marks the caller's own cancellation.
+ * could not be read).
  */
-function refreshNetworkFailure(message: string, bound: RequestBound, requestNotSent = false, status?: number): AuthError {
+function refreshNetworkFailure(message: string, requestNotSent = false, status?: number): AuthError {
   return {
     code: 'REFRESH_FAILED',
     reason: 'network',
     message,
     ...(requestNotSent && { requestNotSent: true }),
     ...(status !== undefined && { status }),
-    ...(bound.cancelledByCaller() && { cancelled: true }),
   };
 }
 
@@ -186,7 +267,7 @@ function refreshNetworkFailure(message: string, bound: RequestBound, requestNotS
  * token, so it is never sent again. A 5xx, 429, 408 or a transport failure is
  * `REFRESH_FAILED` + `'network'` (with `retryAfterMs` from `Retry-After`) and the session is kept.
  */
-export async function refreshAccessToken(input: RequestBoundOptions & {
+export async function refreshAccessToken(input: TokenRequestOptions & {
   http: HttpClient;
   tokenEndpoint: string;
   refreshToken: string;
@@ -209,17 +290,22 @@ export async function refreshAccessToken(input: RequestBoundOptions & {
  */
   dpopProof?: string;
 }): Promise<TokenExchangeResult> {
-  const bound = boundRequest(input, DEFAULT_REFRESH_REQUEST_TIMEOUT_MS, DEFAULT_REFRESH_REQUEST_TIMEOUT_MS);
-  try {
-    return await refreshAccessTokenBounded(input, bound);
-  } finally {
-    bound.dispose();
-  }
+  const bound = boundRequest(limitOf(input), DEFAULT_REFRESH_REQUEST_TIMEOUT_MS, DEFAULT_REFRESH_REQUEST_TIMEOUT_MS);
+  return releasable(
+    input,
+    bound,
+    (progress) => refreshAccessTokenBounded(input, bound, progress),
+    (sent, failedStatus) => {
+      const error = refreshNetworkFailure('request cancelled', !sent, failedStatus);
+      return { ok: false, error: { ...error, cancelled: true } };
+    },
+  );
 }
 
 async function refreshAccessTokenBounded(
   input: Parameters<typeof refreshAccessToken>[0],
   bound: RequestBound,
+  progress: RequestProgress,
 ): Promise<TokenExchangeResult> {
   const firstParty = input.firstPartyApiKey !== undefined;
   const body = firstParty
@@ -230,9 +316,6 @@ async function refreshAccessTokenBounded(
         client_id: input.clientId,
       });
   const offlineBeforeSend = input.offline ?? browserOfflineBeforeSend();
-  if (bound.cancelledByCaller()) {
-    return { ok: false, error: refreshNetworkFailure('request cancelled', bound, true) };
-  }
   let response: Response;
   try {
     response = await bound.guard(
@@ -253,12 +336,12 @@ async function refreshAccessTokenBounded(
       ok: false,
       error: refreshNetworkFailure(
         err instanceof Error ? err.message : 'fetch failed',
-        bound,
         isRequestNeverSent(err, offlineBeforeSend),
       ),
     };
   }
   if (!response.ok) {
+    progress.failedStatus = response.status;
     let parsed: { error?: string; error_description?: string; request_id?: string } = {};
     try {
       const raw = (await bound.guard(response.json())) as Record<string, unknown> | null;
@@ -266,7 +349,7 @@ async function refreshAccessTokenBounded(
       parsed = { ...(raw as typeof parsed), ...(code !== undefined ? { error: code } : {}) };
     } catch (err) {
       if (bound.signal.aborted) {
-        return { ok: false, error: refreshNetworkFailure(err instanceof Error ? err.message : 'fetch failed', bound, false, response.status) };
+        return { ok: false, error: refreshNetworkFailure(err instanceof Error ? err.message : 'fetch failed', false, response.status) };
       }
     }
     const wwwAuth = response.headers.get('WWW-Authenticate') ?? '';
@@ -300,7 +383,7 @@ async function refreshAccessTokenBounded(
     return { ok: true, tokens };
   } catch (err) {
     if (bound.signal.aborted) {
-      return { ok: false, error: refreshNetworkFailure(err instanceof Error ? err.message : 'fetch failed', bound) };
+      return { ok: false, error: refreshNetworkFailure(err instanceof Error ? err.message : 'fetch failed') };
     }
     return { ok: false, error: unreadableRefreshResponseError(response.status, 'token response not JSON') };
   }

@@ -13,8 +13,6 @@ const NEVER_SENT_ERROR_CODES: ReadonlySet<string> = new Set([
   'ECONNREFUSED',
   'ENOTFOUND',
   'EAI_AGAIN',
-  'ENETUNREACH',
-  'EHOSTUNREACH',
   'UND_ERR_CONNECT_TIMEOUT',
   'CERT_HAS_EXPIRED',
   'CERT_NOT_YET_VALID',
@@ -24,6 +22,9 @@ const NEVER_SENT_ERROR_CODES: ReadonlySet<string> = new Set([
   'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
   'ERR_TLS_CERT_ALTNAME_INVALID',
 ]);
+
+/** No route to the server: proof only from `connect`, because an open connection can report it too, after the request was written. */
+const NO_ROUTE_CODES: ReadonlySet<string> = new Set(['ENETUNREACH', 'EHOSTUNREACH']);
 
 /**
  * `true` when a `fetch` rejection proves the request never left (connection refused or timed out, host not
@@ -36,8 +37,9 @@ export function isRequestNeverSent(err: unknown): boolean {
   if (name === 'TimeoutError' || name === 'AbortError') return false;
   let current: unknown = err;
   for (let depth = 0; depth < 4 && typeof current === 'object' && current !== null; depth += 1) {
-    const e = current as { code?: unknown; cause?: unknown; errors?: unknown };
+    const e = current as { code?: unknown; syscall?: unknown; cause?: unknown; errors?: unknown };
     if (typeof e.code === 'string' && NEVER_SENT_ERROR_CODES.has(e.code)) return true;
+    if (typeof e.code === 'string' && e.syscall === 'connect' && NO_ROUTE_CODES.has(e.code)) return true;
     if (Array.isArray(e.errors) && e.errors.length > 0 && e.errors.every((x) => isRequestNeverSent(x))) return true;
     current = e.cause;
   }

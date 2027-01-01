@@ -76,7 +76,13 @@ The same holds for `jwks_uri`. The same holds for the revocation endpoint.
 
 Every request to the token endpoint ends after 10 seconds (connection, response and body), a refresh
 after 6 seconds, so its one immediate retry still reaches the server while a lost answer is kept. A
-request that times out or is cancelled returns `oauth/network_error`; a cancelled one is never retried.
+request that times out returns `oauth/network_error`, a refresh or a key rotation
+`auth/refresh_outcome_unknown`, also after a success the SDK cannot use. A `signal` ends the call at once with
+`oauth/network_error` (a refresh already sent: `auth/refresh_outcome_unknown`), and nothing is retried. A
+request already sent goes on in the background under its own time limit, and tokens it still brings that no
+other call waits for are revoked. A runtime frozen after the response, such as a serverless function, may
+stop that; those tokens then stay valid until they expire. After `auth/refresh_outcome_unknown` nobody knows
+whether the server used the refresh token up: never send it again; the user may have to sign in again.
 Set `timeoutMs` and `fetch` on the client, or `timeoutMs`, `signal` and `fetch` on a call:
 
 ```typescript

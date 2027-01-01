@@ -25,6 +25,7 @@ export interface CreateDpopSessionOptions {
    * Invoked at most once if the server downgrades a DPoP-requested session to
    * `Bearer` (security-downgrade detector). The session does NOT become bound.
    * No secret material (proof / key / jwk / jti) is ever passed to this hook.
+   * What it throws, or rejects with when it is async, is ignored: the tokens of that answer still reach the caller.
    */
   onDowngrade?: (info: DpopDowngradeInfo) => void;
 }
@@ -48,7 +49,6 @@ export class DpopSession {
   private _downgraded = false;
   private _downgradeNotified = false;
   private _boundJkt: string | undefined;
-  private _inflightRotation: Promise<unknown> | null = null;
 
   constructor(options: CreateDpopSessionOptions) {
     this.baseUrl = options.baseUrl;
@@ -128,19 +128,6 @@ export class DpopSession {
     return true;
   }
 
-  async runExclusiveRotation<T>(fn: () => Promise<T>): Promise<T> {
-    if (this._inflightRotation !== null) {
-      return this._inflightRotation as Promise<T>;
-    }
-    const promise = fn();
-    this._inflightRotation = promise;
-    try {
-      return await promise;
-    } finally {
-      this._inflightRotation = null;
-    }
-  }
-
   async observeTokenType(tokenType: string | undefined, attachedProof: boolean): Promise<void> {
     if (tokenType === 'DPoP') {
       this._bound = true;
@@ -155,7 +142,11 @@ export class DpopSession {
       this._downgraded = true;
       if (!this._downgradeNotified) {
         this._downgradeNotified = true;
-        this.onDowngrade?.({ reason: 'server_returned_bearer' });
+        try {
+          const returned = this.onDowngrade?.({ reason: 'server_returned_bearer' }) as unknown;
+          Promise.resolve(returned).catch(() => undefined);
+        } catch {
+        }
       }
     }
   }

@@ -1,3 +1,13 @@
+## 0.24.0 — 2027-01-01
+
+- A refresh that fails with `EHOSTUNREACH` or `ENETUNREACH` counts as never sent only when connecting failed. An open connection can report the same codes after the request was written; the refresh token may then have been used, so the lost-answer rule applies.
+- `<PricingTable>`, `<SubscriptionManager>` and `<CustomerPortal>` are now localized in the 24 EU languages, like the other pre-built components. Their labels, messages and subscription status follow the component's `locale`, or the provider's when the component has none, and day counts use each language's plural forms ("1 day", "7 days"). All three accept a `translations` prop that overrides single strings by key (the new `billing.*` keys of `Translations`), and `<CustomerPortal>` now accepts `locale`. The English texts changed slightly: "Most popular", "Current plan", "Manage subscription", "Free trial: 7 days", and the status shows as a label ("Active", "Trial", "Past due", "Cancelled") instead of the raw value.
+  - The fallback every pre-built component shows when it fails to render ("Something went wrong." with Retry, or "This component cannot recover. Please reload the page." with Reload page) is now in the component's language too, for `<SignIn>`, `<SignUp>`, `<UserButton>`, `<UserProfile>` and the three billing components. It uses the existing `common.somethingWentWrong`, `common.retry`, `common.permanentError` and `common.reload` keys, so the `locale` and `translations` props apply to it.
+- `<SignUp>` and `<SignIn>`: a click on a button, a link or the consent box is no longer lost when the message under a field appears or goes away at that moment. Pressing a control no longer takes the focus out of the field, so the form does not move under the pointer.
+  - An e-mail address with an invalid format is now named under the field also when the form is sent, and no request is made. Before, it was checked only on leaving the field.
+- `REFRESH_FAILED` has a new `reason`, `'storage_unavailable'`: the device's secure storage does not answer now. The session is kept and the refresh is tried again later. The React Native SDK reports it; before, it reported `'network'`. A `switch` over all reasons needs this case.
+- A signing key is used only when its `n`, `e`, `x` and `y` are base64url without padding (RFC 7518 §6). Before, an elliptic-curve key was handed to the platform unchecked, and some platforms skip characters they do not know.
+
 ## 0.23.3 — 2026-12-25
 
 - An RSA signature that is not below the modulus of its key is refused (RFC 8017 §5.2.2). WebKit's WebCrypto accepts such a signature, so in Safari one valid token could be written in more than one way. A token could not be forged with it.
