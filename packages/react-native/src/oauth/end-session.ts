@@ -31,7 +31,8 @@ export interface SignOutResult {
    * `not_requested`: `endBrowserSession: false`. `not_needed`: the sign-in browser was ephemeral.
    * `not_ended`: the browser may still remember the user; `browserReason` says why
    * (`redirect_uri_https_unsupported_os`, `discovery_unavailable`,
-   * `end_session_endpoint_missing`, `cancelled`, `timed_out` or `callback_mismatch`).
+   * `end_session_endpoint_missing`, `cancelled`, `timed_out`, `callback_mismatch`, or `storage_unavailable`:
+   * the storage did not say whether the session came from the browser).
    */
   browserSession: 'ended' | 'not_requested' | 'not_needed' | 'not_ended';
   browserReason?: string;

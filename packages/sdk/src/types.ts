@@ -55,8 +55,9 @@ export interface RakomiConfig {
 
 /**
  * How a request to the token endpoint is sent. A request that gets no complete answer within
- * `timeoutMs` (connection, response and body) is aborted and reported as `oauth/network_error`;
- * a refresh that timed out is retried once at once, like any refresh whose answer was lost.
+ * `timeoutMs` (connection, response and body) is aborted and reported as `oauth/network_error`.
+ * A refresh that timed out is retried once at once, like any refresh whose answer was lost; when that
+ * does not settle it, and for a key rotation, which is never retried, it is `auth/refresh_outcome_unknown`.
  */
 export interface TokenEndpointRequestOptions {
   /**
@@ -64,7 +65,13 @@ export interface TokenEndpointRequestOptions {
    * refresh (short enough for its one retry to reach the server while the lost answer is still kept).
    */
   timeoutMs?: number;
-  /** Cancels the request. A cancelled request is reported as `oauth/network_error` and never retried. */
+  /**
+   * Ends the call at once with `oauth/network_error` (a refresh already sent: `auth/refresh_outcome_unknown`); nothing is
+   * retried. A token request already sent goes on in the background under its own time limit, and tokens it still brings
+   * that no other call waits for are revoked. A runtime frozen once the call returns, such as a serverless function, may
+   * stop that; those tokens then stay valid until they expire. After `auth/refresh_outcome_unknown` never send that
+   * refresh token again: the server may have used it up, and the user may have to sign in again.
+   */
   signal?: AbortSignal;
   /** The `fetch` to send it with (a proxy agent, instrumentation, tests). Default: the global `fetch`. */
   fetch?: typeof globalThis.fetch;

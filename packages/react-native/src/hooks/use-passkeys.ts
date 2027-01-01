@@ -318,7 +318,10 @@ export function usePasskeys(options: UsePasskeysOptions = {}): UsePasskeysResult
     const token = await getToken();
     if (!token.ok) {
       const err = token.error;
-      if (err.code === 'NETWORK_ERROR' || (err.code === 'REFRESH_FAILED' && err.reason === 'network')) {
+      if (
+        err.code === 'NETWORK_ERROR' ||
+        (err.code === 'REFRESH_FAILED' && (err.reason === 'network' || err.reason === 'storage_unavailable'))
+      ) {
         return passkeyError('PASSKEY_NETWORK_ERROR', err.message);
       }
       return expired();

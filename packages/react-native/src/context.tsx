@@ -425,6 +425,7 @@ export function RakomiProvider(props: RakomiProviderProps): ReactNode {
       if (ephemeral && (await adapter.browser.ephemeralSessionGuaranteed?.()) === true) {
         return { ...server, browserSession: 'not_needed' };
       }
+      if (outcome.browserSignIn === 'unknown') return { ...server, browserSession: 'not_ended', browserReason: 'storage_unavailable' };
       const endpoint = await runtime.resolveEndSessionEndpoint();
       if (!endpoint.ok) return { ...server, browserSession: 'not_ended', browserReason: endpoint.reason };
       const reason = await endBrowserLogin({

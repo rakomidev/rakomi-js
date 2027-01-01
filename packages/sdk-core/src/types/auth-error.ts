@@ -27,11 +27,13 @@
  * - `'network'` — a failure the runtime may retry: a 503, 521–523, 429 or 408 (the session is kept;
  *   `retryAfterMs` is the server's `Retry-After` when it sent one), or, from a single request, a 5xx
  *   or no response, which the runtimes retry once at once before deciding.
+ * - `'storage_unavailable'` (React Native) — the device's secure storage does not answer now. Nothing was
+ *   sent or deleted, the session is kept and the runtime reads again later.
  */
 export type AuthError =
   | {
       code: 'REFRESH_FAILED';
-      reason: 'expired' | 'revoked' | 'network';
+      reason: 'expired' | 'revoked' | 'network' | 'storage_unavailable';
       message: string;
       requestId?: string;
       /** HTTP status of the token-endpoint response, when the server answered. */
@@ -48,8 +50,8 @@ export type AuthError =
       /**
        * `true` when the caller's own `signal` cancelled the request; never retried. Without `requestNotSent` the
        * request had been sent: the server may have rotated the refresh token, so the outcome is unknown and the
-       * token must not be presented again (see `refreshWithOneImmediateRetry`). With `requestNotSent` nothing was
-       * sent and the session is kept.
+       * token must not be presented again (see `refreshWithOneImmediateRetry`). A 5xx `status` next to it does not
+       * prove the token unused; a 4xx does. With `requestNotSent` nothing was sent and the session is kept.
        */
       cancelled?: boolean;
     }

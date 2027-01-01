@@ -131,6 +131,30 @@ export interface Translations {
   'error.accountLocked': string;
   'error.networkError': string;
   'error.unknownError': string;
+
+  'billing.pricing.loadFailed': string;
+  'billing.pricing.empty': string;
+  'billing.pricing.perMonth': string;
+  'billing.pricing.perYear': string;
+  'billing.pricing.planLabel': string;
+  'billing.pricing.popular': string;
+  'billing.pricing.popularLabel': string;
+  'billing.pricing.trial': string;
+  'billing.pricing.currentPlan': string;
+  'billing.pricing.subscribe': string;
+  'billing.subscription.signInRequired': string;
+  'billing.subscription.none': string;
+  'billing.subscription.status.active': string;
+  'billing.subscription.status.trialing': string;
+  'billing.subscription.status.pastDue': string;
+  'billing.subscription.status.cancelled': string;
+  'billing.subscription.trialEnds': string;
+  'billing.subscription.pastDue': string;
+  'billing.subscription.cancelled': string;
+  'billing.subscription.renews': string;
+  'billing.portal.manage': string;
+  'billing.portal.providerUnavailable': string;
+  'billing.portal.openFailed': string;
 }
 
 export type TranslationKey = keyof Translations;

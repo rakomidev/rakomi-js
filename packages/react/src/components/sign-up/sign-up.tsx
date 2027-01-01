@@ -17,6 +17,7 @@ import { useBranding } from '../../hooks/use-branding.js';
 import { useTranslation } from '../../hooks/use-translation.js';
 import { AuthErrorBoundary } from '../../internal/auth-error-boundary.js';
 import { applyBranding, hasBrandingStyles } from '../../internal/branding-styles.js';
+import { keepFocusOnPress } from '../../internal/keep-focus-on-press.js';
 import { PasswordInput } from '../../internal/password-input.js';
 import { forgetSignupBindings, keepSignupBinding, readSignupBindings } from '../../internal/signup-binding-store.js';
 import { useBotChallenge } from '../../internal/turnstile.js';
@@ -151,14 +152,13 @@ function SignUpInner(props: SignUpProps): React.ReactElement {
     return undefined;
   }, [internals.baseUrl, internals.clientId]);
 
-  const handleEmailBlur = (e: React.FocusEvent<HTMLInputElement>) => {
-    const val = e.target.value.trim();
-    if (val && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val)) {
-      setBlurErrors(prev => ({ ...prev, email: t('signUp.emailInvalid') }));
-    } else {
-      setBlurErrors(prev => ({ ...prev, email: undefined }));
-    }
+  const checkEmail = (value: string): boolean => {
+    const val = value.trim();
+    const valid = !val || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val);
+    setBlurErrors(prev => ({ ...prev, email: valid ? undefined : t('signUp.emailInvalid') }));
+    return valid;
   };
+  const handleEmailBlur = (e: React.FocusEvent<HTMLInputElement>) => { checkEmail(e.target.value); };
 
   const handlePasswordBlur = (e: React.FocusEvent<HTMLInputElement>) => {
     const val = e.target.value;
@@ -195,6 +195,10 @@ function SignUpInner(props: SignUpProps): React.ReactElement {
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (submitting.current) return;
+    if (!checkEmail(emailRef.current?.value ?? email)) {
+      emailRef.current?.focus();
+      return;
+    }
     submitting.current = true;
     setLoading(true);
     setError(null);
@@ -327,7 +331,7 @@ function SignUpInner(props: SignUpProps): React.ReactElement {
   }
 
   return (
-    <div data-rakomi-sign-up-root data-rakomi-card data-rakomi-theme={colorScheme !== 'auto' ? colorScheme : undefined} data-rakomi-branded={hasBrandingStyles(branding) || undefined} className={[cls('root'), className].filter(Boolean).join(' ') || undefined} style={{ ...applyBranding(branding, { explicitScheme: colorScheme, prefersDark: prefersDarkScheme }), ...style }}>
+    <div onMouseDown={keepFocusOnPress} data-rakomi-sign-up-root data-rakomi-card data-rakomi-theme={colorScheme !== 'auto' ? colorScheme : undefined} data-rakomi-branded={hasBrandingStyles(branding) || undefined} className={[cls('root'), className].filter(Boolean).join(' ') || undefined} style={{ ...applyBranding(branding, { explicitScheme: colorScheme, prefersDark: prefersDarkScheme }), ...style }}>
       {logo && isSafeImageSrc(logo.src) ? (
         <img
           src={logo.src}
@@ -469,7 +473,7 @@ function SignUpInner(props: SignUpProps): React.ReactElement {
 
 export function SignUp(props: SignUpProps): React.ReactElement {
   return (
-    <AuthErrorBoundary>
+    <AuthErrorBoundary locale={props.locale} translations={props.translations}>
       <SignUpInner {...props} />
     </AuthErrorBoundary>
   );

@@ -5,8 +5,11 @@ import React, { useEffect, useRef } from 'react';
 import { resolveClassName, useGlobalAppearance } from '../../appearance.js';
 import { useBaasSubscription } from '../../hooks/use-baas-subscription.js';
 import { useBranding } from '../../hooks/use-branding.js';
+import { useTranslation } from '../../hooks/use-translation.js';
+import type { TranslationKey } from '../../i18n/types.js';
 import { AuthErrorBoundary } from '../../internal/auth-error-boundary.js';
 import { applyBranding } from '../../internal/branding-styles.js';
+import { formatDays, useBillingLocale } from './billing-locale.js';
 import type { SubscriptionManagerProps } from './types.js';
 
 const STATUS_COLORS: Record<string, string> = {
@@ -16,16 +19,26 @@ const STATUS_COLORS: Record<string, string> = {
   cancelled: '#6b7280',
 };
 
+const STATUS_LABELS: Record<string, TranslationKey> = {
+  active: 'billing.subscription.status.active',
+  trialing: 'billing.subscription.status.trialing',
+  past_due: 'billing.subscription.status.pastDue',
+  cancelled: 'billing.subscription.status.cancelled',
+};
+
 function SubscriptionManagerInner(props: SubscriptionManagerProps): React.ReactElement {
   const {
     tenantSlug,
     className,
     style,
     locale,
+    translations,
     onSubscriptionChange,
     fallback,
   } = props;
 
+  const t = useTranslation(locale, undefined, translations);
+  const intlLocale = useBillingLocale(locale);
   const { branding } = useBranding();
   const brandingStyle = applyBranding(branding);
   const globalAppearance = useGlobalAppearance();
@@ -49,7 +62,7 @@ function SubscriptionManagerInner(props: SubscriptionManagerProps): React.ReactE
 
   const formatDate = (iso: string | null): string => {
     if (!iso) return '';
-    return new Intl.DateTimeFormat(locale ?? 'en', { dateStyle: 'medium' }).format(new Date(iso));
+    return new Intl.DateTimeFormat(intlLocale, { dateStyle: 'medium' }).format(new Date(iso));
   };
 
   const getDaysRemaining = (iso: string | null): number => {
@@ -78,7 +91,7 @@ function SubscriptionManagerInner(props: SubscriptionManagerProps): React.ReactE
         style={{ ...brandingStyle, ...style }}
         className={cls('root') || className}
       >
-        {fallback ?? <p>Please sign in to view your subscription.</p>}
+        {fallback ?? <p>{t('billing.subscription.signInRequired')}</p>}
       </div>
     );
   }
@@ -90,12 +103,14 @@ function SubscriptionManagerInner(props: SubscriptionManagerProps): React.ReactE
         style={{ ...brandingStyle, ...style }}
         className={cls('root') || className}
       >
-        {fallback ?? <p>No active subscription.</p>}
+        {fallback ?? <p>{t('billing.subscription.none')}</p>}
       </div>
     );
   }
 
   const statusColor = STATUS_COLORS[subscription.status] ?? '#6b7280';
+  const statusLabelKey = STATUS_LABELS[subscription.status];
+  const statusLabel = statusLabelKey ? t(statusLabelKey) : subscription.status;
 
   return (
     <div
@@ -110,29 +125,34 @@ function SubscriptionManagerInner(props: SubscriptionManagerProps): React.ReactE
         data-rakomi-status={subscription.status}
         style={{ color: statusColor, fontWeight: 600 }}
       >
-        {subscription.status}
+        {statusLabel}
       </span>
 
       {subscription.status === 'trialing' && subscription.trial_end && (
         <p data-rakomi-trial-end>
-          Trial ends {formatDate(subscription.trial_end)} ({getDaysRemaining(subscription.trial_end)} days remaining)
+          {t('billing.subscription.trialEnds', {
+            date: formatDate(subscription.trial_end),
+            duration: formatDays(intlLocale, getDaysRemaining(subscription.trial_end)),
+          })}
         </p>
       )}
 
       {subscription.status === 'past_due' && (
         <p data-rakomi-past-due>
-          Payment failed — update payment method
+          {t('billing.subscription.pastDue')}
         </p>
       )}
 
       {subscription.status === 'cancelled' && (
         <p data-rakomi-cancelled>
-          Subscription cancelled — reactivate via portal
+          {t('billing.subscription.cancelled')}
         </p>
       )}
 
       {subscription.current_period_end && subscription.status !== 'cancelled' && (
-        <p data-rakomi-renewal>Renews {formatDate(subscription.current_period_end)}</p>
+        <p data-rakomi-renewal>
+          {t('billing.subscription.renews', { date: formatDate(subscription.current_period_end) })}
+        </p>
       )}
     </div>
   );
@@ -140,7 +160,7 @@ function SubscriptionManagerInner(props: SubscriptionManagerProps): React.ReactE
 
 export function SubscriptionManager(props: SubscriptionManagerProps): React.ReactElement {
   return (
-    <AuthErrorBoundary>
+    <AuthErrorBoundary locale={props.locale} translations={props.translations}>
       <SubscriptionManagerInner {...props} />
     </AuthErrorBoundary>
   );

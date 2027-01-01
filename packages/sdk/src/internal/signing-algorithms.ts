@@ -17,7 +17,7 @@ export function isAcceptableSigningJwk(jwk: Record<string, unknown>): boolean {
   if (typeof jwk.kid !== 'string' || jwk.kid.length === 0) return false;
   if (jwk.use !== undefined && jwk.use !== 'sig') return false;
   if (!isAllowedSigningAlgorithm(jwk.alg)) return false;
-  if (jwk.alg === 'ES256') return jwk.kty === 'EC' && jwk.crv === 'P-256';
+  if (jwk.alg === 'ES256') return jwk.kty === 'EC' && jwk.crv === 'P-256' && isP256Coordinate(jwk.x) && isP256Coordinate(jwk.y);
   return jwk.kty === 'RSA' && isUsableRsaPublicKey(jwk);
 }
 
@@ -25,9 +25,19 @@ const MIN_RSA_MODULUS_BITS = 2048;
 const MIN_RSA_PUBLIC_EXPONENT = 65537n;
 const MAX_RSA_PUBLIC_EXPONENT_BITS = 256;
 
+/**
+ * Base64url without padding (RFC 7515 §2), in the one form an encoder writes: no other character, and the unused bits of
+ * the last character are zero. Key imports differ here: some skip a character they do not know.
+ */
+const BASE64URL = /^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-][AQgw]|[A-Za-z0-9_-]{2}[AEIMQUYcgkosw048])?$/;
+
+/** 32 bytes are 43 base64url characters (RFC 7518 §6.2.1.2). */
+function isP256Coordinate(value: unknown): boolean {
+  return typeof value === 'string' && value.length === 43 && BASE64URL.test(value);
+}
+
 function base64urlToBigInt(value: unknown): bigint | null {
-  if (typeof value !== 'string' || value.length === 0 || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
-  if (value.length % 4 === 1) return null;
+  if (typeof value !== 'string' || value.length === 0 || !BASE64URL.test(value)) return null;
   const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
   let hex = '';
   for (let i = 0; i < binary.length; i += 1) hex += binary.charCodeAt(i).toString(16).padStart(2, '0');

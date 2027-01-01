@@ -15,6 +15,8 @@
 import React, { useContext } from 'react';
 
 import { RakomiInternalsContext } from '../context.js';
+import { useTranslation } from '../hooks/use-translation.js';
+import type { Locale, Translations } from '../i18n/types.js';
 import type { AuthEvent } from '../types.js';
 
 interface BoundaryProps {
@@ -125,15 +127,34 @@ class AuthErrorBoundaryClass extends React.Component<BoundaryProps, State> {
 /**
  * Functional wrapper that auto-connects to RakomiInternalsContext.
  * Components don't need to pass onAuthEvent manually — it's read from context.
+ *
+ * The fallback text and the two buttons come from the component's own language: the `locale` and
+ * `translations` of the component that wraps it, then the provider's, then English. An explicit
+ * message or label prop wins over the dictionary.
  */
-export function AuthErrorBoundary(props: { children: React.ReactNode; fallbackMessage?: string; retryLabel?: string; permanentErrorMessage?: string; reloadLabel?: string }): React.ReactElement {
+export function AuthErrorBoundary(props: {
+  children: React.ReactNode;
+  locale?: Locale;
+  translations?: Partial<Translations>;
+  fallbackMessage?: string;
+  retryLabel?: string;
+  permanentErrorMessage?: string;
+  reloadLabel?: string;
+}): React.ReactElement {
+  const t = useTranslation(props.locale, undefined, props.translations);
   const internals = useContext(RakomiInternalsContext);
   const handleAuthEvent = internals ? (event: Partial<AuthEvent>) => {
     internals.emitEvent(event as Omit<AuthEvent, 'timestamp' | 'tabId'>);
   } : undefined;
 
   return (
-    <AuthErrorBoundaryClass onAuthEvent={handleAuthEvent} fallbackMessage={props.fallbackMessage} retryLabel={props.retryLabel} permanentErrorMessage={props.permanentErrorMessage} reloadLabel={props.reloadLabel}>
+    <AuthErrorBoundaryClass
+      onAuthEvent={handleAuthEvent}
+      fallbackMessage={props.fallbackMessage ?? t('common.somethingWentWrong')}
+      retryLabel={props.retryLabel ?? t('common.retry')}
+      permanentErrorMessage={props.permanentErrorMessage ?? t('common.permanentError')}
+      reloadLabel={props.reloadLabel ?? t('common.reload')}
+    >
       {props.children}
     </AuthErrorBoundaryClass>
   );

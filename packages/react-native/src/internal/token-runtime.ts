@@ -179,9 +179,10 @@ export type ServerSignOutOutcome =
 
 /**
  * What `TokenRuntime.signOut` hands the caller that ends the browser login: the stored ID token of a
- * browser sign-in, or `null` (`browserSignIn` says whether the session came from one at all).
+ * browser sign-in, or `null` (`browserSignIn` says whether the session came from one at all; `unknown` when
+ * the storage did not answer).
  */
-export type RuntimeSignOutOutcome = ServerSignOutOutcome & { idToken: string | null; browserSignIn: boolean };
+export type RuntimeSignOutOutcome = ServerSignOutOutcome & { idToken: string | null; browserSignIn: boolean | 'unknown' };
 
 /** The outcome of storing a sign-in's tokens. */
 export type SignInSubmitResult = { ok: true } | { ok: false; error: AuthError };
@@ -751,7 +752,7 @@ export class TokenRuntime {
     this.stopSession();
     this.dispatch({ type: 'SIGN_OUT' });
     const taken = this.withRefreshSlot(async (key) => {
-      const idSlot = await this.takeIdToken();
+      const { value: idSlot, unreadable: idSlotUnreadable } = await this.takeIdToken();
       const kind = await this.takeSessionKind();
       await this.removeDpopBinding();
       let stored: string | null = null;
@@ -769,16 +770,18 @@ export class TokenRuntime {
         }
       }
       await this.eraseRefreshSlot(key);
-      return { stored, idSlot, kind, unreadable };
+      return { stored, idSlot, idSlotUnreadable, kind, unreadable };
     });
     let refreshToken: string | null = null;
     let idSlot: string | null = null;
+    let idSlotUnreadable: boolean;
     let kind: SessionKind | null = null;
     let unreadable: boolean;
     try {
-      ({ stored: refreshToken, idSlot, kind, unreadable } = await taken);
+      ({ stored: refreshToken, idSlot, idSlotUnreadable, kind, unreadable } = await taken);
     } catch {
       unreadable = true;
+      idSlotUnreadable = true;
     }
     let server = await this.endServerSession({
       kind,
@@ -801,7 +804,7 @@ export class TokenRuntime {
     }
     if (this.sessionEpoch === endedEpoch + 1) await this.dropDpopBinding();
     const idToken = idSlot === BROWSER_SIGN_IN_WITHOUT_ID_TOKEN ? null : idSlot;
-    return { ...server, idToken, browserSignIn: idSlot !== null };
+    return { ...server, idToken, browserSignIn: idSlotUnreadable && kind !== 'first_party' ? 'unknown' : idSlot !== null };
   }
 
   /**
@@ -1019,10 +1022,10 @@ export class TokenRuntime {
 
   /** The persisted bound `jkt` of the stored session; `null` when none is recorded; `'unreadable'` when storage cannot say. */
   private async readDpopBinding(): Promise<string | null | 'unreadable'> {
+    const raw: unknown = await this.storage.getItem(await this.resolveDpopBindingKey());
+    if (raw === null || raw === undefined) return null;
+    if (typeof raw !== 'string') return 'unreadable';
     try {
-      const raw: unknown = await this.storage.getItem(await this.resolveDpopBindingKey());
-      if (raw === null || raw === undefined) return null;
-      if (typeof raw !== 'string') return 'unreadable';
       const jkt = (JSON.parse(raw) as { jkt?: unknown } | null)?.jkt;
       return typeof jkt === 'string' && jkt !== '' ? jkt : 'unreadable';
     } catch {
@@ -1073,15 +1076,25 @@ export class TokenRuntime {
   }
 
   /** Read and delete the stored ID-token slot (the ID token, or the browser-sign-in marker). */
-  private async takeIdToken(): Promise<string | null> {
+  private async takeIdToken(): Promise<{ value: string | null; unreadable: boolean }> {
+    let key: string;
     try {
-      const key = await this.resolveIdTokenKey();
-      const value: unknown = await this.storage.getItem(key);
-      await this.storage.removeItem(key);
-      return typeof value === 'string' && value !== '' ? value : null;
+      key = await this.resolveIdTokenKey();
     } catch {
-      return null;
+      return { value: null, unreadable: true };
     }
+    let value: unknown = null;
+    let unreadable = false;
+    try {
+      value = await this.storage.getItem(key);
+    } catch {
+      unreadable = true;
+    }
+    try {
+      await this.storage.removeItem(key);
+    } catch {
+    }
+    return { value: typeof value === 'string' && value !== '' ? value : null, unreadable };
   }
 
   /**
@@ -1544,15 +1557,20 @@ export class TokenRuntime {
     let raw: string | null;
     let kind: SessionKind | null = null;
     let persistedBinding: string | null | 'unreadable' = null;
+    let storageUnavailable = false as boolean;
     try {
       raw = await this.withRefreshSlot(async (key) => {
-        kind = await this.readSessionKind();
+        storageUnavailable = true;
+        kind = sessionKindOf(await this.storage.getItem(await this.resolveSessionKindKey()));
         persistedBinding = await this.readDpopBinding();
         if (await this.refreshSlotIsUntrusted(key)) return null;
-        return this.storage.getItem(key, {
+        storageUnavailable = !this.biometricEnabled;
+        const value = await this.storage.getItem(key, {
           requireAuthentication: this.biometricEnabled,
           authenticationPrompt: this.biometricEnabled ? this.biometricPrompt : undefined,
         });
+        storageUnavailable = false;
+        return value;
       });
     } catch {
       raw = null;
@@ -1563,6 +1581,10 @@ export class TokenRuntime {
     }
 
     if (this.refreshSlotUntrusted) raw = null;
+    else if (storageUnavailable) {
+      this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'storage_unavailable' } });
+      return this.scheduleRetry({ code: 'REFRESH_FAILED', reason: 'storage_unavailable', message: 'storage_unavailable' }, opts.duringRestore ?? false, epoch);
+    }
     if (!raw) {
       this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'no_refresh_token' } });
       return false;
@@ -1580,9 +1602,13 @@ export class TokenRuntime {
       const restored = this.dpopSession === undefined || persistedBinding === 'unreadable'
         ? ('key_changed' as const)
         : await this.dpopSession.restoreBound(persistedBinding);
+      if (restored === 'prover_failed') {
+        this.emitEvent?.({ type: 'dpop_refresh_failed', metadata: { code: 'auth/dpop_prover_unavailable' } });
+        return this.scheduleRetry({ code: 'REFRESH_FAILED', reason: 'network', message: 'dpop_prover_unavailable' }, opts.duringRestore ?? false, epoch);
+      }
       if (restored !== 'bound') {
         if (epoch !== this.sessionEpoch) return false;
-        const reason = restored === 'prover_failed' ? 'prover_failed' : 'jkt_mismatch';
+        const reason = 'jkt_mismatch';
         this.emitEvent?.({ type: 'dpop_refresh_failed', metadata: { code: 'auth/dpop_key_lost', reason } });
         this.emitEvent?.({ type: 'refresh_failed', metadata: { reason: 'dpop_key_lost' } });
         await this.clearIfCurrent(epoch, { code: 'REFRESH_FAILED', reason: 'revoked', message: `dpop_key_lost:${reason}` });
@@ -1889,10 +1915,10 @@ function refreshTokenOf(raw: string | null): string | null {
 
 /**
  * The app-facing shape of a refresh failure that did not end the session: always
- * `REFRESH_FAILED` + `'network'`, keeping the HTTP status, OAuth `error` and `Retry-After`.
+ * `REFRESH_FAILED` + `'network'` (or `'storage_unavailable'`), keeping the HTTP status, OAuth `error` and `Retry-After`.
  */
 function toTransientError(error: AuthError): AuthError {
-  if (error.code === 'REFRESH_FAILED' && error.reason === 'network') return error;
+  if (error.code === 'REFRESH_FAILED' && (error.reason === 'network' || error.reason === 'storage_unavailable')) return error;
   return {
     code: 'REFRESH_FAILED',
     reason: 'network',

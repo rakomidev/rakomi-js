@@ -16,12 +16,15 @@ import {
   parseRetryAfterSeconds,
   RakomiError,
 } from './errors.js';
+import { AwaitedRequest, type RequestCallers } from './internal/awaited-request.js';
 import { resolveIssuerEndpoint } from './internal/issuer-endpoints.js';
 import { ISSUER_REQUEST_TIMEOUT_MS, requestSignal } from './internal/request-timeout.js';
 import { appendResources, resourceValues } from './internal/resource-indicator.js';
+import { revokeAbandoned } from './oauth.js';
 import type { OAuthTokenResponse, SdkError, VerifyResult } from './types.js';
 
 const DEFAULT_BASE_URL = 'https://api.rakomi.com';
+const CANCELLED_MESSAGE = 'The request was cancelled by the caller';
 const DEVICE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code';
 
 const AWAIT_MAX_ITERATIONS = 2000;
@@ -81,7 +84,7 @@ export interface PollForDeviceTokenOptions {
    * called are the ones its discovery document names (fetched from `baseUrl` for a platform issuer).
    */
   issuer?: string;
-  /** Honored by the underlying fetch — aborting cancels the in-flight request. */
+  /** Ends the wait at once. A poll already sent goes on in the background; tokens it still brings are revoked. */
   signal?: AbortSignal;
 }
 
@@ -90,7 +93,7 @@ export interface AwaitDeviceTokensOptions extends PollForDeviceTokenOptions {
   intervalSeconds: number;
   /** Hard client-side timeout in milliseconds (defaults to 30 min). */
   timeoutMs?: number;
-  /** AbortSignal for caller-driven cancellation. */
+  /** Ends the polling and the wait at once; tokens a poll already sent still brings are revoked. */
   signal?: AbortSignal;
 }
 
@@ -196,6 +199,18 @@ export async function startDeviceAuthorization(
 export async function pollForDeviceToken(
   options: PollForDeviceTokenOptions,
 ): Promise<VerifyResult<OAuthTokenResponse>> {
+  const request = new AwaitedRequest<OAuthTokenResponse>(options.signal !== undefined, (tokens) =>
+    revokeAbandoned(options, options.clientId, tokens),
+  );
+  const mine = request.wait(options.signal, () => ({ ok: false, error: OAUTH_NETWORK_ERROR(CANCELLED_MESSAGE) }));
+  request.start((callers) => sendDevicePoll(options, callers));
+  return mine;
+}
+
+async function sendDevicePoll(
+  options: PollForDeviceTokenOptions,
+  callers: RequestCallers,
+): Promise<VerifyResult<OAuthTokenResponse>> {
   if (!options.clientId) {
     return { ok: false, error: OAUTH_MISSING_CLIENT_ID() };
   }
@@ -211,8 +226,9 @@ export async function pollForDeviceToken(
   if ('refusal' in resources) return { ok: false, error: OAUTH_INVALID_REQUEST(resources.refusal) };
   appendResources(body, resources.values);
 
-  const endpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint', options.signal !== undefined ? { signal: options.signal } : {});
+  const endpoint = await resolveIssuerEndpoint(options.issuer, baseUrl, 'token_endpoint', callers.signal !== undefined ? { signal: callers.signal } : {});
   if (!endpoint.ok) return endpoint;
+  if (!callers.beforeSend()) return { ok: false, error: OAUTH_NETWORK_ERROR(CANCELLED_MESSAGE) };
 
   let response: Response;
   try {
@@ -221,7 +237,7 @@ export async function pollForDeviceToken(
       redirect: 'error',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body,
-      signal: requestSignal(options.signal, ISSUER_REQUEST_TIMEOUT_MS).signal,
+      signal: requestSignal(undefined, ISSUER_REQUEST_TIMEOUT_MS).signal,
     });
   } catch (err) {
     const detail = err instanceof Error ? err.message : 'Network error';
@@ -244,7 +260,7 @@ export async function pollForDeviceToken(
     };
   }
 
-  if (json === undefined) {
+  if (typeof json !== 'object' || json === null) {
     return { ok: false, error: OAUTH_NETWORK_ERROR('Invalid JSON from token endpoint') };
   }
 
@@ -254,6 +270,7 @@ export async function pollForDeviceToken(
 
   const data = json as Record<string, unknown>;
   if (typeof data.access_token !== 'string' || typeof data.token_type !== 'string') {
+    revokeAbandoned(options, options.clientId, data);
     return { ok: false, error: OAUTH_NETWORK_ERROR('Invalid token response: missing access_token or token_type') };
   }
   return { ok: true, data: json as OAuthTokenResponse };

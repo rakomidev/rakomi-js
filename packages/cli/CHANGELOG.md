@@ -1,3 +1,8 @@
+## 0.9.4 — 2027-01-01
+
+- The page `rakomi login` shows after the browser redirect uses the current theme colours (success, error, brand and muted text, in the light and the dark scheme) and passes the WCAG 2.1 AA contrast check.
+- A refresh that fails with `EHOSTUNREACH` or `ENETUNREACH` counts as never sent only when connecting failed. An open connection can report the same codes after the request was written; the refresh token may then have been used, so the lost-answer rule applies.
+
 ## 0.9.3 — 2026-12-25
 
 - `rakomi login --tenant-admin` also asks for the `sso:read` and `sso:write` scopes, so its session can manage a tenant's SSO connections through `/v1/sso/*`. The server grants `sso:read` to a member of a tenant and `sso:write` to its owner; anyone else signs in without them.

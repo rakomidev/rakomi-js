@@ -21,7 +21,7 @@ export const MAX_REQUEST_TIMEOUT_MS = 2_147_483_647;
 export interface RequestBoundOptions {
   /** Total time for the request, connect through body, in milliseconds (1 to 2147483647; anything else is the default). Default 10 000; a refresh-token grant is limited to 6 000 whatever the value. */
   timeoutMs?: number;
-  /** Cancels the request. A cancellation is not retried by the SDK. */
+  /** Cancels the call. A cancellation is not retried by the SDK. */
   signal?: AbortSignal;
 }
 

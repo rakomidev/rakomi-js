@@ -4,12 +4,14 @@ import React, { useContext, useRef, useState } from 'react';
 
 import { RakomiInternalsContext } from '../../context.js';
 import { useAuth } from '../../hooks/use-auth.js';
+import { useTranslation } from '../../hooks/use-translation.js';
 import { AuthErrorBoundary } from '../../internal/auth-error-boundary.js';
 import { sdkFetch } from '../../lib/fetch-client.js';
 import type { CustomerPortalProps } from './types.js';
 
 function CustomerPortalInner(props: CustomerPortalProps): React.ReactElement {
-  const { tenantSlug, children, returnUrl, className, style } = props;
+  const { tenantSlug, children, returnUrl, locale, translations, className, style } = props;
+  const t = useTranslation(locale, undefined, translations);
 
   const internals = useContext(RakomiInternalsContext);
   const auth = useAuth();
@@ -47,9 +49,9 @@ function CustomerPortalInner(props: CustomerPortalProps): React.ReactElement {
       if (!resp.ok) {
         const data = (await resp.json().catch(() => ({}))) as { code?: string };
         if (data.code === 'STRIPE_ACCOUNT_INACTIVE' || resp.status === 503) {
-          setErrorMsg('Payment provider unavailable');
+          setErrorMsg(t('billing.portal.providerUnavailable'));
         } else {
-          setErrorMsg('Failed to open billing portal');
+          setErrorMsg(t('billing.portal.openFailed'));
         }
         return;
       }
@@ -57,7 +59,7 @@ function CustomerPortalInner(props: CustomerPortalProps): React.ReactElement {
       const data = (await resp.json()) as { url: string };
       window.location.href = data.url;
     } catch {
-      setErrorMsg('Failed to open billing portal');
+      setErrorMsg(t('billing.portal.openFailed'));
     } finally {
       setIsLoading(false);
     }
@@ -90,7 +92,7 @@ function CustomerPortalInner(props: CustomerPortalProps): React.ReactElement {
           disabled={isLoading}
           onClick={isSignedIn ? handleClick : undefined}
         >
-          Manage Subscription
+          {t('billing.portal.manage')}
         </button>
       )}
       {errorMsg && <p data-rakomi-portal-error role="alert">{errorMsg}</p>}
@@ -100,7 +102,7 @@ function CustomerPortalInner(props: CustomerPortalProps): React.ReactElement {
 
 export function CustomerPortal(props: CustomerPortalProps): React.ReactElement {
   return (
-    <AuthErrorBoundary>
+    <AuthErrorBoundary locale={props.locale} translations={props.translations}>
       <CustomerPortalInner {...props} />
     </AuthErrorBoundary>
   );

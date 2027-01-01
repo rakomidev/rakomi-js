@@ -136,7 +136,7 @@ function UserButtonInner(props: UserButtonProps): React.ReactElement | null {
 
 export function UserButton(props: UserButtonProps): React.ReactElement {
   return (
-    <AuthErrorBoundary>
+    <AuthErrorBoundary locale={props.locale} translations={props.translations}>
       <UserButtonInner {...props} />
     </AuthErrorBoundary>
   );

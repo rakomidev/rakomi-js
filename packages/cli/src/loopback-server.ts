@@ -74,8 +74,8 @@ const PAGE_STYLE = `
     font-size: 1.5rem;
     line-height: 1;
   }
-  .icon.success { background: rgba(40, 114, 77, 0.14); color: #28724D; }
-  .icon.error { background: rgba(189, 46, 46, 0.14); color: #BD2E2E; }
+  .icon.success { background: rgba(34, 98, 66, 0.14); color: #226242; }
+  .icon.error { background: rgba(160, 39, 39, 0.14); color: #a02727; }
   h1 {
     font-size: 1.25rem;
     font-weight: 700;
@@ -93,12 +93,12 @@ const PAGE_STYLE = `
   @media (prefers-color-scheme: dark) {
     body { background: linear-gradient(to bottom right, #23242c, #1e1f26, #191a20); color: #e6e7ec; }
     .card { background: rgba(255, 255, 255, 0.07); border-color: rgba(255, 255, 255, 0.10); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); }
-    .wordmark { color: #51b0cd; }
-    .icon.success { background: rgba(98, 200, 146, 0.16); color: #62C892; }
-    .icon.error { background: rgba(242, 159, 159, 0.16); color: #F29F9F; }
+    .wordmark { color: #59b5d1; }
+    .icon.success { background: rgba(112, 205, 155, 0.16); color: #70cd9b; }
+    .icon.error { background: rgba(243, 170, 170, 0.16); color: #f3aaaa; }
     h1 { color: #e6e7ec; }
-    p { color: #a1a3ad; }
-    p.hint { color: #a1a3ad; }
+    p { color: #b3b5bf; }
+    p.hint { color: #b3b5bf; }
   }
 `;
 

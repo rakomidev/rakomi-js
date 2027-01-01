@@ -829,7 +829,7 @@ function UserProfileInner(props: UserProfileProps): React.ReactElement | null {
 
 export function UserProfile(props: UserProfileProps): React.ReactElement {
   return (
-    <AuthErrorBoundary>
+    <AuthErrorBoundary locale={props.locale} translations={props.translations}>
       <UserProfileInner {...props} />
     </AuthErrorBoundary>
   );
