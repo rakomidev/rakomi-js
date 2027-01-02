@@ -1,3 +1,7 @@
+## 0.22.0 — 2027-01-02
+
+- Breaking: a sign-in code is checked only together with the `challenge` of the request that sent it, so somebody who knows an address cannot use up the attempts of its owner's code. In `@rakomi/sdk-core`, `requestEmailOtp()` returns `challenge` and `verifyEmailOtp()` requires it. In `@rakomi/react-native`, `useEmailOtp()` keeps it in memory: `verify()` works in the app instance that called `request()` for the same address. `<SignIn>` in `@rakomi/react` keeps it in memory too.
+
 ## 0.21.4 — 2027-01-01
 
 - A refresh that fails with `EHOSTUNREACH` or `ENETUNREACH` counts as never sent only when connecting failed. An open connection can report the same codes after the request was written; the refresh token may then have been used, so the lost-answer rule applies.

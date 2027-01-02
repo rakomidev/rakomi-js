@@ -110,6 +110,7 @@ export type {
   RegisterFlowResult,
   RegisterInput,
   RequestEmailOtpInput,
+  RequestEmailOtpResult,
   RequestMagicLinkInput,
   RequestMagicLinkResult,
   RequestResult,

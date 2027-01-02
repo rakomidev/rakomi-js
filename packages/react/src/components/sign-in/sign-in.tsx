@@ -144,6 +144,7 @@ function SignInInner(props: SignInProps): React.ReactElement {
   const emailRef = useRef<HTMLInputElement>(null);
   const mfaCodeRef = useRef<HTMLInputElement>(null);
   const otpCodeRef = useRef<HTMLInputElement>(null);
+  const otpAskedRef = useRef<{ email: string; challenge: string } | null>(null);
   const resetPasswordRef = useRef<HTMLInputElement>(null);
   const resetTokenRef = useRef<string>('');
   const idPrefix = useId();
@@ -666,9 +667,10 @@ function SignInInner(props: SignInProps): React.ReactElement {
       });
 
       if (result.ok) {
+        otpAskedRef.current = { email, challenge: result.challenge };
         emitComponentEvent('idle', 'email_otp_sent');
         dispatch({ type: 'SET_OTP_SENT', resendAfterSeconds: result.resendAfterSeconds, expiresAt: result.expiresAt });
-      } else if (result.error.code === 'RATE_LIMITED' && result.error.reason === 'resend_cooldown') {
+      } else if (result.error.code === 'RATE_LIMITED' && result.error.reason === 'resend_cooldown' && otpAskedRef.current?.email === email) {
         emitComponentEvent('idle', 'email_otp_sent');
         const resendAfterSeconds = result.error.retryAfterMs !== undefined ? Math.ceil(result.error.retryAfterMs / 1000) : 0;
         dispatch({ type: 'SET_OTP_SENT', resendAfterSeconds, expiresAt: '' });
@@ -697,6 +699,7 @@ function SignInInner(props: SignInProps): React.ReactElement {
         baseUrl: internals.baseUrl,
         email: state.email,
         code,
+        challenge: otpAskedRef.current?.email === state.email ? otpAskedRef.current.challenge : '',
         apiKey: internals.clientId,
       });
 

@@ -45,6 +45,7 @@ import {
 
 import { type SignInScope,useRakomiContext } from '../context.js';
 import { presentIssuedToken } from '../internal/dpop-http.js';
+import { forgetEmailOtpChallenge, keepEmailOtpChallenge, readEmailOtpChallenge } from '../internal/email-otp-challenge-memory.js';
 import {
   forgetMagicLinkMfaBinding,
   forgetMagicLinkRequest,
@@ -121,6 +122,7 @@ export function useMagicLink(): UseMagicLinkResult {
 
 export interface UseEmailOtpResult {
   request: (email: string, mode?: 'login' | 'login_or_create') => Promise<RequestResult>;
+  /** Checks the code of the last `request` for this address on this device; without one it answers with an error and sends nothing. */
   verify: (email: string, code: string) => Promise<VerifyResult>;
 }
 
@@ -129,12 +131,20 @@ export function useEmailOtp(): UseEmailOtpResult {
   return {
     request: async (email, mode) => {
       ctx.events.push({ type: 'sign_in_attempted', severity: 'info', metadata: { method: 'email_otp', mode } });
-      return coreRequestEmailOtp({ http: ctx.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, email, mode });
+      const result = await coreRequestEmailOtp({ http: ctx.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, email, mode });
+      if (!result.ok) return result;
+      keepEmailOtpChallenge(ctx.publishableKey, email, result.challenge);
+      return { ok: true };
     },
     verify: async (email, code) => {
+      const challenge = readEmailOtpChallenge(ctx.publishableKey, email);
+      if (challenge === null) {
+        return { ok: false, error: { code: 'SIGN_IN_FAILED', message: 'This device did not ask for a code for this address. Request a code first.' } };
+      }
       const scope = ctx.beginSignIn();
-      const result = dpopSignInOutcome(ctx, scope, await coreVerifyEmailOtp({ http: scope.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, email, code }));
+      const result = dpopSignInOutcome(ctx, scope, await coreVerifyEmailOtp({ http: scope.http, baseUrl: ctx.baseUrl, clientId: ctx.publishableKey, email, code, challenge }));
       if (result.ok && 'tokens' in result) {
+        forgetEmailOtpChallenge(ctx.publishableKey);
         const nonce = await ctx.beginAuthFlow();
         const stored = await ctx.submitOAuthTokens(result.tokens, nonce);
         if (!stored.ok) return { ok: false, error: stored.error };

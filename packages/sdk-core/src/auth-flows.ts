@@ -318,11 +318,26 @@ export interface RequestEmailOtpInput {
   mode?: 'login' | 'login_or_create';
 }
 
-export async function requestEmailOtp(input: RequestEmailOtpInput): Promise<RequestResult> {
-  return postNoContent(input.http, `${input.baseUrl}/v1/auth/email-otp`, input.clientId, {
+/**
+ * `challenge`: the handle of this request. Keep it until the code is entered and pass it to {@link verifyEmailOtp}: a code is
+ * checked only together with the handle of the request that sent it, so only the device that asked can use it. The answer is
+ * the same whether or not the address has an account. Keep it in memory, never in a URL or a log.
+ */
+export type RequestEmailOtpResult =
+  | { ok: true; challenge: string }
+  | { ok: false; error: AuthError };
+
+export async function requestEmailOtp(input: RequestEmailOtpInput): Promise<RequestEmailOtpResult> {
+  const result = await postJson(input.http, `${input.baseUrl}/v1/auth/email-otp`, input.clientId, {
     email: input.email,
     mode: input.mode ?? 'login',
   });
+  if (!result.ok) return result;
+  const challenge = result.data['challenge'];
+  if (typeof challenge !== 'string' || challenge.length === 0) {
+    return { ok: false, error: { code: 'SIGN_IN_FAILED', message: 'The answer to the code request has no challenge' } };
+  }
+  return { ok: true, challenge };
 }
 
 export interface VerifyEmailOtpInput {
@@ -331,12 +346,15 @@ export interface VerifyEmailOtpInput {
   clientId: string;
   email: string;
   code: string;
+  /** What {@link requestEmailOtp} returned for the request that sent this code. */
+  challenge: string;
 }
 
 export async function verifyEmailOtp(input: VerifyEmailOtpInput): Promise<VerifyResult> {
   return postAuthVerify(input.http, `${input.baseUrl}/v1/auth/email-otp/verify`, input.clientId, {
     email: input.email,
     code: input.code,
+    challenge: input.challenge,
   });
 }
 
