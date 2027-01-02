@@ -10,7 +10,8 @@ import type { AuthError, OAuthTokenResponse } from '../types.js';
 import { requiresHttpsUpgrade } from '../utils/safe-url.js';
 
 type SendEmailOtpResult =
-  | { ok: true; resendAfterSeconds: number; expiresAt: string }
+  /** `challenge`: the handle of this request; {@link verifyEmailOtpCode} needs it. */
+  | { ok: true; challenge: string; resendAfterSeconds: number; expiresAt: string }
   | { ok: false; error: AuthError };
 
 type VerifyEmailOtpResult =
@@ -57,8 +58,13 @@ export async function sendEmailOtp(options: {
   }
 
   const r = json as Record<string, unknown>;
+  const challenge = r['challenge'];
+  if (typeof challenge !== 'string' || challenge.length === 0) {
+    return { ok: false, error: { code: 'NETWORK_ERROR' as const, message: 'Invalid email OTP response shape' } };
+  }
   return {
     ok: true,
+    challenge,
     resendAfterSeconds: typeof r['resend_after_seconds'] === 'number' ? r['resend_after_seconds'] : 60,
     expiresAt: typeof r['expires_at'] === 'string' ? r['expires_at'] : new Date(Date.now() + 600_000).toISOString(),
   };
@@ -72,17 +78,19 @@ export async function verifyEmailOtpCode(options: {
   baseUrl: string;
   email: string;
   code: string;
+  /** What {@link sendEmailOtp} returned for the request that sent this code. */
+  challenge: string;
   apiKey: string;
   signal?: AbortSignal;
 }): Promise<VerifyEmailOtpResult> {
-  const { baseUrl, email, code, apiKey, signal } = options;
+  const { baseUrl, email, code, challenge, apiKey, signal } = options;
 
   let response: Response;
   try {
     response = await sdkFetch(`${baseUrl}/v1/auth/email-otp/verify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-API-Key': apiKey },
-      body: JSON.stringify({ email, code }),
+      body: JSON.stringify({ email, code, challenge }),
       signal,
     });
   } catch (err) {

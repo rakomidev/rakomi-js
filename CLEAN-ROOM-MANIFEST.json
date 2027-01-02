@@ -36,7 +36,7 @@
     },
     {
       "name": "@rakomi/react",
-      "version": "0.24.0",
+      "version": "0.25.0",
       "tagPrefix": "react",
       "emittedSymbols": [
         "GA_LOCALES",
@@ -63,14 +63,14 @@
     },
     {
       "name": "@rakomi/react-native",
-      "version": "0.21.4",
+      "version": "0.22.0",
       "tagPrefix": "react-native",
       "emittedSymbols": [],
-      "fileCount": 53
+      "fileCount": 54
     },
     {
       "name": "@rakomi/sdk-core",
-      "version": "0.23.0",
+      "version": "0.24.0",
       "tagPrefix": "sdk-core",
       "emittedSymbols": [
         "GA_LOCALES",
@@ -391,7 +391,7 @@
     },
     {
       "path": "packages/react-native/src/hooks/use-auth-flows.ts",
-      "sha256": "sha256:895e954af2b1020bd9ede724140a0da35cf6c12ccd4b803f5332a68ff612603b"
+      "sha256": "sha256:63f5c43cf272eb03ed934a66076fee90c526a733552291ab0ac9eff06eda6798"
     },
     {
       "path": "packages/react-native/src/hooks/use-auth.ts",
@@ -448,6 +448,10 @@
     {
       "path": "packages/react-native/src/internal/dpop-session.ts",
       "sha256": "sha256:6fcaf95227aab586267f0e22693443904bb9e2dae99a050a7a4d407ed7ab26d7"
+    },
+    {
+      "path": "packages/react-native/src/internal/email-otp-challenge-memory.ts",
+      "sha256": "sha256:50f29fe860df7b2827b163f929369e7da3b770547f0fee81fc3ee6c04f07220e"
     },
     {
       "path": "packages/react-native/src/internal/http-client.ts",
@@ -579,7 +583,7 @@
     },
     {
       "path": "packages/react/src/components/sign-in/sign-in.tsx",
-      "sha256": "sha256:b5049b1916160369962bfa836ed1c8250f608a23a49e63689ee9e28527351865"
+      "sha256": "sha256:1ae22756657f70a68ecbade92e31bd742f6000872869d279b77012828992149d"
     },
     {
       "path": "packages/react/src/components/sign-in/types.ts",
@@ -871,7 +875,7 @@
     },
     {
       "path": "packages/react/src/oauth/email-otp.ts",
-      "sha256": "sha256:7d0e355180a468b2d6e22f26f18191e645fe31762d050b7a817864b6e651029b"
+      "sha256": "sha256:4461b5f0bf48c2262d1de2c70e73bdfc97cc7cc88232de6ea2e24ee0466ca46d"
     },
     {
       "path": "packages/react/src/oauth/errors.ts",
@@ -983,7 +987,7 @@
     },
     {
       "path": "packages/sdk-core/src/auth-flows.ts",
-      "sha256": "sha256:db8f951a76fa4de2f9ef0733cca016995a377d2ca0f6482aceaf35a159777cf1"
+      "sha256": "sha256:91a2022778a45f08a4c4107424da1db0f90367d031d75f394dec3eb22b694ef1"
     },
     {
       "path": "packages/sdk-core/src/auth-machine.ts",
@@ -1007,7 +1011,7 @@
     },
     {
       "path": "packages/sdk-core/src/index.ts",
-      "sha256": "sha256:dc4316c1aeaeb6dc02649bec4fd85aace83923ea7f184bae92c78e2f8d117a30"
+      "sha256": "sha256:f018ccb30b40eb129a39bc9b01697f6f34374223a26c1afee5fd32510f464e5e"
     },
     {
       "path": "packages/sdk-core/src/internal/request-bound.ts",

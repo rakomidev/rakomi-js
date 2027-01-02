@@ -1,3 +1,7 @@
+## 0.24.0 — 2027-01-02
+
+- Breaking: a sign-in code is checked only together with the `challenge` of the request that sent it, so somebody who knows an address cannot use up the attempts of its owner's code. In `@rakomi/sdk-core`, `requestEmailOtp()` returns `challenge` and `verifyEmailOtp()` requires it. In `@rakomi/react-native`, `useEmailOtp()` keeps it in memory: `verify()` works in the app instance that called `request()` for the same address. `<SignIn>` in `@rakomi/react` keeps it in memory too.
+
 ## 0.23.0 — 2027-01-01
 
 - `exchangeAuthCode()` and `refreshAccessToken()` take `onAbandonedTokens`. A `signal` that aborts after the request was sent still ends the call at once, but no longer the request: tokens that arrive later are handed to `onAbandonedTokens`, so the caller can revoke them. The outcome of a refresh cancelled after it was sent is unknown: never send that refresh token again; the user may have to sign in again.
